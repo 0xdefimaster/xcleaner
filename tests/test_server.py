@@ -32,3 +32,11 @@ def test_start_accepts_valid_config():
 def test_no_cors_headers():
     r = client.get("/", headers={"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in r.headers
+
+
+def test_start_accepts_only_replies():
+    server.jobs.clear()
+    r = client.post("/start", data={"username": "abc", "browser_path": sys.executable,
+                                    "dry_run": "true", "only_replies": "true"})
+    assert r.status_code == 200
+    assert server.jobs[r.json()["job_id"]].cfg.only_replies is True

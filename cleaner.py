@@ -6,6 +6,7 @@ tek siler. Hem CLI (cli.py) hem web arayüzü (server.py) bu modülü kullanır.
 """
 from __future__ import annotations
 
+import json
 import os
 import random
 import re
@@ -56,6 +57,61 @@ const n = a.querySelector('[data-testid="User-Name"] a[href]');
 return n ? n.getAttribute('href') : null;
 """
 
+# Gönderinin kendi bağlantısı: zaman damgası (<time>) bir /status/<id> linkinin içindedir.
+# İlk eşleşme gönderinin kendisidir (alıntılanan gönderi gövdede, sonra gelir).
+_STATUS_HREF_JS = """
+const a = arguments[0];
+for (const l of a.querySelectorAll('a[href*="/status/"]')) {
+  if (l.querySelector('time')) return l.getAttribute('href');
+}
+return null;
+"""
+
+# --only-replies: X'in akışı doldurmak için indirdiği GraphQL yanıtlarını, sayfa
+# betiklerinden ÖNCE çalışan bu kanca kopyalar. Python tarafı (classify_tweets)
+# bu metinlerden hangi gönderinin yanıt olduğunu çıkarır. Yalnızca okur, isteklere
+# dokunmaz.
+_CAPTURE_JS = r"""
+(() => {
+  if (window.__xcHooked) return;
+  window.__xcHooked = true;
+  window.__xcBuf = [];
+  const keep = (url, text) => {
+    try {
+      if (typeof url === 'string' && url.includes('/graphql/') && typeof text === 'string'
+          && window.__xcBuf.length < 200) window.__xcBuf.push(text);
+    } catch (e) {}
+  };
+  const open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this.__xcUrl = String(url);
+    return open.apply(this, arguments);
+  };
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function () {
+    this.addEventListener('load', () => {
+      try {
+        if (this.responseType === '' || this.responseType === 'text') keep(this.__xcUrl, this.responseText);
+      } catch (e) {}
+    });
+    return send.apply(this, arguments);
+  };
+  const f = window.fetch;
+  if (f) {
+    window.fetch = function () {
+      const p = f.apply(this, arguments);
+      p.then((r) => { if (r && r.url && r.url.includes('/graphql/')) r.clone().text().then((t) => keep(r.url, t)).catch(() => {}); })
+       .catch(() => {});
+      return p;
+    };
+  }
+})();
+"""
+
+_DRAIN_JS = "const b = window.__xcBuf || []; window.__xcBuf = []; return b;"
+_HOOKED_JS = "return !!window.__xcHooked;"
+_STATUS_RE = re.compile(r"/status/(\d+)")
+
 
 _RESERVED = {"home", "i", "explore", "search", "settings", "notifications",
              "messages", "compose", "login", "logout", "intent", "share", "hashtag"}
@@ -79,6 +135,47 @@ def is_delete_label(text: str) -> bool:
 
 
 BROWSER_NAMES = ("brave", "chrome", "edge", "chromium")   # otomatik aramada bu sırayla denenir
+
+
+def status_id_from_href(href: Optional[str]) -> Optional[str]:
+    """'/ad/status/123?s=20' -> '123'. Bulunamazsa None."""
+    if not href:
+        return None
+    m = _STATUS_RE.search(href)
+    return m.group(1) if m else None
+
+
+def classify_tweets(payload, out: Optional[dict] = None) -> dict:
+    """X GraphQL yanıtından {gönderi_id: yanıt_mı} sözlüğü çıkarır.
+
+    Gönderi nesnesi: 'rest_id' ve içinde 'full_text' ya da 'conversation_id_str'
+    bulunan bir 'legacy' alanı olan nesne. 'legacy.in_reply_to_status_id_str'
+    doluysa gönderi bir yanıttır. Kullanıcı nesneleri de 'rest_id'/'legacy' taşır
+    ama bu iki alanı taşımadığı için karışmaz. Sözlükte olmayan gönderi
+    "bilinmiyor" demektir ve silinmez.
+    """
+    out = {} if out is None else out
+    stack = [payload]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            rid, legacy = node.get("rest_id"), node.get("legacy")
+            if (isinstance(rid, str) and rid.isdigit() and isinstance(legacy, dict)
+                    and ("full_text" in legacy or "conversation_id_str" in legacy)):
+                out[rid] = bool(legacy.get("in_reply_to_status_id_str"))
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return out
+
+
+def _absorb(driver, known: dict) -> None:
+    """Kancanın biriktirdiği GraphQL yanıtlarını alıp sınıflandırır."""
+    for text in driver.execute_script(_DRAIN_JS) or []:
+        try:
+            classify_tweets(json.loads(text), known)
+        except (ValueError, TypeError):
+            continue
 
 
 def _browser_candidates(name: str) -> list[str]:
@@ -189,6 +286,7 @@ class Config:
     profile_dir: str = "browser_profile"
     attach: str = ""                # "127.0.0.1:9222" -> açık tarayıcıya bağlan
     dry_run: bool = False           # True: hiçbir şey silmeden say
+    only_replies: bool = False      # True: yalnızca yanıtları sil, normal gönderilere dokunma
     max_delete: int = 0             # 0 = sınırsız
     min_delay: float = 2.5          # iki silme arası bekleme (sn)
     max_delay: float = 4.5
@@ -345,12 +443,36 @@ def _wait_for_timeline(driver, cfg: Config, url: str, log: LogFn,
     return False
 
 
-def _handle_article(driver, art, cfg: Config, stop: threading.Event) -> str:
-    """Tek bir gönderiyi işler. 'deleted' | 'dry' | 'skipped' | 'unsure' döner."""
+def _reply_status(driver, art, known: dict, stop: threading.Event) -> Optional[bool]:
+    """True: yanıt, False: normal gönderi, None: bilinmiyor."""
+    tid = status_id_from_href(driver.execute_script(_STATUS_HREF_JS, art))
+    if tid is None:
+        return None
+    for _ in range(3):                   # veri gönderiden biraz sonra gelmiş olabilir
+        _absorb(driver, known)
+        if tid in known:
+            return known[tid]
+        stop.wait(0.5)
+    return None
+
+
+def _handle_article(driver, art, cfg: Config, stop: threading.Event,
+                    known: Optional[dict] = None) -> str:
+    """Tek bir gönderiyi işler.
+    'deleted' | 'dry' | 'skipped' | 'unsure' | 'not_reply' | 'unknown' döner."""
     author = driver.execute_script(_AUTHOR_JS, art)
     if author is not None and author.strip("/").lower() != cfg.username.lower():
         _mark_skip(driver, art)          # başkasının gönderisi: menüyü hiç açma
         return "skipped"
+
+    if cfg.only_replies:
+        if author is None:               # yazarı okunamadıysa yanıt modunda risk alma
+            _mark_skip(driver, art)
+            return "unknown"
+        status = _reply_status(driver, art, known if known is not None else {}, stop)
+        if status is not True:
+            _mark_skip(driver, art)      # normal gönderi ya da emin değiliz: dokunma
+            return "not_reply" if status is False else "unknown"
 
     try:
         caret = art.find_element(By.CSS_SELECTOR, '[data-testid="caret"]')
@@ -400,10 +522,11 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
     cfg.validate()
     stop = stop or threading.Event()
     on_count = on_count or (lambda n: None)
-    result = {"deleted": 0, "would_delete": 0, "reason": ""}
+    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0}
     url = f"https://x.com/{cfg.username}/with_replies"
     driver = None
     proc = None
+    known: dict = {}                     # gönderi_id -> yanıt mı (yalnızca --only-replies)
 
     try:
         log(f"Tarayıcı başlatılıyor: {cfg.browser_path or cfg.attach}", "info")
@@ -421,13 +544,26 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
                 "kapat ve tekrar dene. Tarayıcının kendi günlük profilini (User Data) profil olarak verme: "
                 "yeni Chrome/Edge/Brave sürümleri otomasyonu varsayılan profilde engelliyor.", "error")
             return result
+        if cfg.only_replies:
+            try:
+                driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": _CAPTURE_JS})
+            except WebDriverException as exc:
+                result["reason"] = "hook_failed"
+                log(f"Yanıt tespiti kurulamadı ({type(exc).__name__}); hiçbir şey silinmedi.", "error")
+                return result
         driver.get(url)
         if not _wait_for_timeline(driver, cfg, url, log, stop):
             result["reason"] = "stopped" if stop.is_set() else "timeline_not_found"
             if not stop.is_set():
                 log("Zaman çizelgesi bulunamadı (giriş yapılmamış ya da profil boş olabilir).", "error")
             return result
-        log("Zaman çizelgesi hazır." + (" DENEME MODU: hiçbir şey silinmeyecek." if cfg.dry_run else ""), "success")
+        if cfg.only_replies and not driver.execute_script(_HOOKED_JS):
+            result["reason"] = "hook_failed"
+            log("Yanıt tespiti sayfada çalışmıyor; güvenlik için hiçbir şey silinmedi.", "error")
+            return result
+        log("Zaman çizelgesi hazır."
+            + (" YALNIZCA YANITLAR: normal gönderilere dokunulmayacak." if cfg.only_replies else "")
+            + (" DENEME MODU: hiçbir şey silinmeyecek." if cfg.dry_run else ""), "success")
 
         stagnant = refreshes = errors = 0
         while not stop.is_set():
@@ -453,7 +589,7 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
                 continue
 
             try:
-                outcome = _handle_article(driver, art, cfg, stop)
+                outcome = _handle_article(driver, art, cfg, stop, known)
                 errors = 0
             except StaleElementReferenceException:
                 continue
@@ -481,16 +617,25 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
             elif outcome == "dry":
                 result["would_delete"] += 1
                 on_count(result["would_delete"])
-                log(f"[deneme] Silinebilir gönderi #{result['would_delete']}", "success")
+                log(f"[deneme] Silinebilir {'yanıt' if cfg.only_replies else 'gönderi'} #{result['would_delete']}", "success")
             elif outcome == "unsure":
                 log("Silme onaylandı ama gönderi yerinde kaldı; atlanıyor.", "error")
+            elif outcome in ("not_reply", "unknown"):
+                result[outcome] += 1
 
         if stop.is_set() and not result["reason"]:
             result["reason"] = "stopped"
 
         total = result["would_delete"] if cfg.dry_run else result["deleted"]
         verb = "silinebilir" if cfg.dry_run else "silindi"
-        log(f"Bitti: {total} gönderi {verb}.", "success" if total else "info")
+        kind = "yanıt" if cfg.only_replies else "gönderi"
+        log(f"Bitti: {total} {kind} {verb}.", "success" if total else "info")
+        if cfg.only_replies:
+            log(f"Dokunulmadı: {result['not_reply']} normal gönderi, "
+                f"{result['unknown']} yanıt olup olmadığı anlaşılamayan gönderi.", "info")
+            if result["unknown"] and not total:
+                log("Hiçbir gönderinin yanıt olup olmadığı anlaşılamadı: X arayüzü/verisi "
+                    "değişmiş olabilir.", "error")
         if total == 0 and result["reason"] == "finished":
             log("Hiçbir şey bulunamadı. Doğru hesapla giriş yaptığından emin ol.", "info")
         return result

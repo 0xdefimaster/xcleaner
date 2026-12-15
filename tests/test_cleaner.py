@@ -181,3 +181,102 @@ def test_launch_normal_browser_reports_immediate_exit(tmp_path):
     cfg.validate()
     with pytest.raises(cleaner.WebDriverException):
         cleaner._launch_normal_browser(cfg, wait=5)
+
+
+# --- --only-replies -------------------------------------------------------
+# MOCK veri: X GraphQL yanıtının yalnızca sınıflandırmanın baktığı alanlarını
+# taklit eden elle yazılmış örnek. Gerçek X verisi değildir.
+
+def _tweet(rid, reply_to=None, **extra):
+    legacy = {"full_text": "x", "conversation_id_str": rid, **extra}
+    if reply_to is not None:
+        legacy["in_reply_to_status_id_str"] = reply_to
+    return {"__typename": "Tweet", "rest_id": rid, "legacy": legacy}
+
+
+MOCK_TIMELINE = {"data": {"user": {"result": {"timeline": {"instructions": [{"entries": [
+    {"content": {"itemContent": {"tweet_results": {"result": _tweet("100")}}}},
+    {"content": {"items": [
+        {"item": {"itemContent": {"tweet_results": {"result": _tweet("200")}}}},
+        {"item": {"itemContent": {"tweet_results": {"result": {
+            **_tweet("201", reply_to="200"),
+            "core": {"user_results": {"result": {"rest_id": "42", "legacy": {"screen_name": "kullanici"}}}},
+        }}}}},
+    ]}},
+    {"content": {"itemContent": {"tweet_results": {"result": {
+        **_tweet("300", reply_to=None),
+        "quoted_status_result": {"result": _tweet("301", reply_to="9")},
+    }}}}},
+    {"content": {"itemContent": {"tweet_results": {"result": _tweet("400", reply_to=None, in_reply_to_status_id_str=None)}}}},
+]}]}}}}}
+
+
+def test_classify_tweets_marks_replies():
+    known = cleaner.classify_tweets(MOCK_TIMELINE)
+    assert known == {"100": False, "200": False, "201": True, "300": False, "301": True, "400": False}
+
+
+def test_classify_tweets_ignores_user_objects():
+    assert "42" not in cleaner.classify_tweets(MOCK_TIMELINE)
+
+
+def test_classify_tweets_accumulates():
+    known = {"1": True}
+    cleaner.classify_tweets({"x": [_tweet("2", reply_to="1")]}, known)
+    assert known == {"1": True, "2": True}
+
+
+@pytest.mark.parametrize("href,expected", [
+    ("/kullanici/status/1234567890", "1234567890"),
+    ("/kullanici/status/123?s=20", "123"),
+    ("https://x.com/kullanici/status/55/photo/1", "55"),
+    ("/kullanici", None),
+    ("", None),
+    (None, None),
+])
+def test_status_id_from_href(href, expected):
+    assert cleaner.status_id_from_href(href) == expected
+
+
+class _ReplyFakeDriver:
+    """MOCK sürücü: yalnızca _handle_article'ın yanıt kontrolü için."""
+
+    def __init__(self, author, href, buf):
+        self.author, self.href, self.buf, self.calls = author, href, buf, []
+
+    def execute_script(self, js, *args):
+        self.calls.append(js)
+        if js == cleaner._AUTHOR_JS:
+            return self.author
+        if js == cleaner._STATUS_HREF_JS:
+            return self.href
+        if js == cleaner._DRAIN_JS:
+            out, self.buf = self.buf, []
+            return out
+        return None
+
+    def find_element(self, *a, **k):  # menüye ulaşılırsa test başarısız olmalı
+        raise AssertionError("normal gönderi / bilinmeyen gönderi için menü açılmamalı")
+
+
+def _only_replies_cfg():
+    return Config(username="kullanici", only_replies=True)
+
+
+def test_only_replies_leaves_normal_posts():
+    import json
+    import threading
+    drv = _ReplyFakeDriver("/kullanici", "/kullanici/status/100", [json.dumps(MOCK_TIMELINE)])
+    assert cleaner._handle_article(drv, object(), _only_replies_cfg(), threading.Event(), {}) == "not_reply"
+
+
+def test_only_replies_leaves_unknown_posts():
+    import threading
+    drv = _ReplyFakeDriver("/kullanici", "/kullanici/status/999", [])
+    assert cleaner._handle_article(drv, object(), _only_replies_cfg(), threading.Event(), {}) == "unknown"
+
+
+def test_only_replies_skips_when_author_unreadable():
+    import threading
+    drv = _ReplyFakeDriver(None, "/kullanici/status/201", [])
+    assert cleaner._handle_article(drv, object(), _only_replies_cfg(), threading.Event(), {"201": True}) == "unknown"

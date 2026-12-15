@@ -17,6 +17,8 @@ def main() -> int:
     p.add_argument("--attach", default="",
                    help="Uzaktan hata ayıklama portu açık bir tarayıcıya bağlan, örn. 127.0.0.1:9222")
     p.add_argument("--dry-run", action="store_true", help="Silmeden yalnızca say")
+    p.add_argument("--only-replies", action="store_true",
+                   help="Yalnızca yanıtlarını sil; normal gönderilere dokunma")
     p.add_argument("--max", type=int, default=0, dest="max_delete", help="En fazla bu kadar sil (0 = sınırsız)")
     p.add_argument("--delay-min", type=float, default=2.5, help="Silmeler arası en az bekleme (sn)")
     p.add_argument("--delay-max", type=float, default=4.5, help="Silmeler arası en çok bekleme (sn)")
@@ -25,7 +27,7 @@ def main() -> int:
 
     cfg = Config(
         username=args.username, browser_path=args.browser, profile_dir=args.profile,
-        attach=args.attach, dry_run=args.dry_run, max_delete=args.max_delete,
+        attach=args.attach, dry_run=args.dry_run, only_replies=args.only_replies, max_delete=args.max_delete,
         min_delay=args.delay_min, max_delay=args.delay_max,
     )
     try:
@@ -35,7 +37,8 @@ def main() -> int:
         return 2
 
     if not cfg.dry_run and not args.yes:
-        print(f"@{cfg.username} hesabındaki gönderi ve yanıtlar KALICI olarak silinecek. Bu geri alınamaz.")
+        what = "yanıtlar" if cfg.only_replies else "gönderi ve yanıtlar"
+        print(f"@{cfg.username} hesabındaki {what} KALICI olarak silinecek. Bu geri alınamaz.")
         if input("Devam etmek için 'evet' yaz: ").strip().lower() not in {"evet", "yes", "e", "y"}:
             print("İptal edildi.")
             return 1

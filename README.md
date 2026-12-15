@@ -157,6 +157,10 @@ python cli.py kullanici_adi
 
 # 3) Sadece ilk 50 gönderiyi sil, daha yavaş git
 python cli.py kullanici_adi --max 50 --delay-min 4 --delay-max 8
+
+# 4) Yalnızca yanıtlarını sil, normal gönderilere dokunma (önce say)
+python cli.py kullanici_adi --only-replies --dry-run
+python cli.py kullanici_adi --only-replies
 ```
 
 Çalışırken **Ctrl+C** ile güvenle durdurabilirsin.
@@ -165,6 +169,7 @@ python cli.py kullanici_adi --max 50 --delay-min 4 --delay-max 8
 |---|---|---|
 | `username` | X kullanıcı adın ya da profil linkin (zorunlu) | – |
 | `--dry-run` | Hiçbir şey silme, sadece say | kapalı |
+| `--only-replies` | Yalnızca yanıtları sil, normal gönderilere dokunma (bkz. [SSS](#sık-sorulan-sorular)) | kapalı |
 | `--max N` | En fazla N gönderi sil (0 = sınırsız) | `0` |
 | `--delay-min` / `--delay-max` | İki silme arası bekleme (sn, en az 1) | `2.5` / `4.5` |
 | `--browser` | `brave`, `chrome`, `edge`, `chromium` ya da .exe yolu | varsayılan tarayıcın |
@@ -235,6 +240,8 @@ Varsayılan olarak araç ayrı bir `browser_profile/` klasörü kullanır (kayna
 
 **Repost'ları ve beğenileri de silebilir mi?** Şimdilik hayır, yalnızca gönderi ve yanıtlar.
 
+**Sadece yanıtlarımı silebilir miyim?** Evet: `--only-replies` ya da arayüzde "Yalnızca yanıtlarımı sil". Araç bir gönderinin yanıt olup olmadığını ekrandaki yazıdan tahmin etmez; X'in akışı doldurmak için indirdiği veriye bakar (`in_reply_to_status_id_str` alanı). Yanıt olduğu kesinleşmeyen hiçbir gönderiyi silmez, sonunda kaç gönderiye dokunmadığını söyler. Kendi gönderine (thread'ine) yazdığın devam yanıtları da X'e göre yanıttır ve silinir. Bu mod X'in iç veri biçimine dayanır: önce `--dry-run` ile say, sayı beklediğine uyuyor mu bak; "anlaşılamayan" sayısı yüksekse silme yapma.
+
 **Belirli bir tarihe kadar olanları silebilir mi?** Şimdilik hayır. `--max` ile sayıyı sınırlayabilirsin. Katkı bekleniyor.
 
 **Mac / Linux'ta çalışır mı?** Evet; Windows, macOS ve Linux'ta tarayıcı otomatik aranır.
@@ -301,11 +308,13 @@ Run the downloaded app (or `start.bat`/`start.command`, or `python server.py`). 
 python cli.py your_username --dry-run              # count only
 python cli.py your_username                        # delete (asks for confirmation)
 python cli.py your_username --max 50 --delay-min 4 --delay-max 8
+python cli.py your_username --only-replies --dry-run  # replies only, count first
 ```
 
 | Option | Meaning | Default |
 |---|---|---|
 | `--dry-run` | Don't delete, just count | off |
+| `--only-replies` | Delete only your replies, leave normal posts alone. Uses the `in_reply_to_status_id_str` field in the data X loads for the timeline; anything not confirmed as a reply is left untouched. Self-replies in your own threads count as replies. Dry-run first. | off |
 | `--max N` | Delete at most N posts (0 = unlimited) | `0` |
 | `--delay-min` / `--delay-max` | Seconds between deletions (min 1) | `2.5` / `4.5` |
 | `--browser` | `brave`, `chrome`, `edge`, `chromium`, or an executable path (or set `XCLEANER_BROWSER`) | auto-detect |

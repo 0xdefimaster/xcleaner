@@ -80,6 +80,7 @@
       </div>
     </details>
 
+    <label class="check"><input type="checkbox" id="onlyReplies"> Yalnızca yanıtlarımı sil (normal gönderilere dokunma)</label>
     <label class="check"><input type="checkbox" id="dry" checked> Deneme modu (hiçbir şey silme, sadece say)</label>
     <button class="btn" id="startBtn">Başlat →</button>
   </div>
@@ -108,10 +109,11 @@
 
   $('startBtn').onclick = async () => {
     const dry = $('dry').checked;
+    const onlyReplies = $('onlyReplies').checked;
     const user = $('uname').value.trim();
     if (!user) return alert('Kullanıcı adı ya da profil linki gerekli.');
     const shown = (user.match(/(?:x|twitter)\.com\/([^\/?#\s]+)/i) || [0, user.replace(/^@/, '')])[1];
-    if (!dry && !confirm('@' + shown + ' hesabındaki gönderiler kalıcı olarak silinecek. Devam edilsin mi?')) return;
+    if (!dry && !confirm('@' + shown + ' hesabındaki ' + (onlyReplies ? 'yanıtlar' : 'gönderiler') + ' kalıcı olarak silinecek. Devam edilsin mi?')) return;
 
     const fd = new FormData();
     fd.append('username', user);
@@ -120,6 +122,7 @@
     fd.append('attach', $('attach').value.trim());
     fd.append('max_delete', $('maxDel').value || '0');
     fd.append('dry_run', dry ? 'true' : 'false');
+    fd.append('only_replies', onlyReplies ? 'true' : 'false');
 
     let resp;
     try { resp = await fetch('/start', { method: 'POST', body: fd }); }
