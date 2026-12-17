@@ -570,6 +570,12 @@ def _set_session_cookie(driver, token: str) -> None:
     })
 
 
+def _fmt_dur(sec: float) -> str:
+    sec = int(sec)
+    h, m = divmod(sec // 60, 60)
+    return f"{h} sa {m} dk" if h else (f"{m} dk {sec % 60} sn" if m else f"{sec} sn")
+
+
 def _open_status(driver, cfg: Config, tid: str, stop: threading.Event, timeout: float = 12.0):
     """Tweet sayfasını açar; ID'si tutan gönderiyi döner, bulunamazsa None."""
     driver.get(f"https://x.com/{cfg.username}/status/{tid}")
@@ -595,6 +601,7 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
             "tekrar başlatınca kaldığı yerden devam eder.", "info")
 
     streak: list = []          # üst üste sayfada bulunamayan ID'ler
+    started = time.time()
     found_any = False
     errors = 0
     profile_url = f"https://x.com/{cfg.username}/with_replies"
@@ -615,12 +622,19 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
             log(f"Üst sınıra ulaşıldı ({cfg.max_delete}).", "info")
             break
         tag = f"[{n}/{len(todo)}]"
+        if n > 1 and (n - 1) % 10 == 0:
+            elapsed = time.time() - started
+            left = elapsed / (n - 1) * (len(todo) - n + 1)
+            log(f"İlerleme: {n - 1}/{len(todo)} bakıldı, geçen {_fmt_dur(elapsed)}, "
+                f"kalan tahmini {_fmt_dur(left)}.", "info")
+        log(f"{tag} Açılıyor...", "info")
         try:
             art = _open_status(driver, cfg, tid, stop)
             if art is None:
                 if stop.is_set():
                     break
                 streak.append(tid)
+                log(f"{tag} Sayfada bulunamadı (büyük ihtimalle zaten silinmiş), geçiliyor.", "info")
                 if len(streak) >= MISSING_STREAK:
                     if not found_any:
                         result["reason"] = "archive_not_found"

@@ -473,3 +473,24 @@ def test_cli_token_problem_never_echoes_token():
     assert "boş" in cli.token_problem("   ")
     msg = cli.token_problem("auth_token=" + FAKE_TOKEN)
     assert "uzunluk: 51" in msg and "karakter: 2" in msg and FAKE_TOKEN not in msg
+
+
+def test_archive_run_logs_every_tweet(tmp_path, monkeypatch):
+    logs = []
+    monkeypatch.setattr(cleaner, "_open_status", lambda d, c, tid, s, timeout=12.0: tid if tid != "2" else None)
+    monkeypatch.setattr(cleaner, "_handle_article", lambda d, art, c, s, known=None: "dry")
+    monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
+    cfg = Config(username="kullanici", only_replies=True, dry_run=True, progress_file=str(tmp_path / "p.txt"))
+    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0,
+              "not_found": 0, "skipped": 0}
+    targets = [str(i) for i in range(1, 13)]
+    cleaner._run_archive(object(), cfg, targets, {}, lambda m, s="info": logs.append(m), lambda n: None,
+                         _threading.Event(), result)
+    assert sum("Açılıyor" in m for m in logs) == 12
+    assert any(m.startswith("[2/12] Sayfada bulunamadı") for m in logs)
+    assert any(m.startswith("İlerleme: 10/12 bakıldı") for m in logs)
+
+
+@pytest.mark.parametrize("sec,expected", [(5, "5 sn"), (125, "2 dk 5 sn"), (3 * 3600 + 7 * 60, "3 sa 7 dk")])
+def test_fmt_dur(sec, expected):
+    assert cleaner._fmt_dur(sec) == expected
