@@ -54,3 +54,29 @@ def test_start_archive_path(tmp_path):
     r = client.post("/start", data={"username": "abc", "browser_path": sys.executable,
                                     "archive": str(tmp_path / "yok.js")})
     assert r.status_code == 400
+
+
+def test_start_kind_posts():
+    server.jobs.clear()
+    r = client.post("/start", data={"username": "abc", "browser_path": sys.executable,
+                                    "dry_run": "true", "kind": "posts"})
+    assert r.status_code == 200
+    cfg = server.jobs[r.json()["job_id"]].cfg
+    assert cfg.only_posts is True and cfg.only_replies is False
+    server.jobs.clear()
+    r = client.post("/start", data={"username": "abc", "browser_path": sys.executable, "kind": "hepsi!"})
+    assert r.status_code == 400
+
+
+def test_archive_info_returns_counts(tmp_path):
+    f = tmp_path / "tweets.js"
+    f.write_text('window.YTD.tweets.part0 = [{"tweet": {"id_str": "1", "full_text": "MOCK gizli metin", '
+                 '"in_reply_to_status_id_str": "2"}}, {"tweet": {"id_str": "3", "full_text": "MOCK"}}]')
+    r = client.post("/archive-info", data={"archive": str(f)})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["yanıt"]["kalan"] == 1 and d["gönderi"]["kalan"] == 1
+    assert "gizli" not in r.text and '"1"' not in r.text
+    assert client.post("/archive-info", data={"archive": str(tmp_path / "yok.js")}).status_code == 400
+    assert client.post("/archive-info", data={"archive": str(f)},
+                       headers={"Origin": "https://evil.example"}).status_code == 403

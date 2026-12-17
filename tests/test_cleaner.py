@@ -365,13 +365,14 @@ def test_progress_roundtrip(tmp_path):
     assert cleaner.load_progress(p) == {"1", "2", "3"}
 
 
-def _archive_run(tmp_path, monkeypatch, present, targets, dry=False, max_delete=0, progress=None):
+def _archive_run(tmp_path, monkeypatch, present, targets, dry=False, max_delete=0, progress=None,
+                 handle=None, logs=None, retry_missing=False):
     """MOCK sürücüyle _run_archive: `present` sayfada bulunan ID'ler."""
     opened, handled = [], []
     monkeypatch.setattr(cleaner, "_open_status",
                         lambda d, c, tid, s, timeout=12.0: (opened.append(tid), tid if tid in present else None)[1])
-    monkeypatch.setattr(cleaner, "_handle_article",
-                        lambda d, art, c, s, known=None, why=None, tid=None: (handled.append(art), "dry" if c.dry_run else "deleted")[1])
+    monkeypatch.setattr(cleaner, "_handle_article", handle or (
+                        lambda d, art, c, s, known=None, why=None, tid=None: (handled.append(art), "dry" if c.dry_run else "deleted")[1]))
     monkeypatch.setattr(cleaner, "_wait_for_timeline", lambda *a, **k: True)
     monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
 
@@ -385,11 +386,12 @@ def _archive_run(tmp_path, monkeypatch, present, targets, dry=False, max_delete=
             return None
 
     cfg = Config(username="kullanici", only_replies=True, dry_run=dry, max_delete=max_delete,
-                 progress_file=progress or str(tmp_path / "ilerleme.txt"))
-    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0,
+                 progress_file=progress or str(tmp_path / "ilerleme.txt"), retry_missing=retry_missing)
+    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "not_post": 0, "unknown": 0,
               "not_found": 0, "skipped": 0}
-    cleaner._run_archive(D(), cfg, targets, {}, lambda m, s="info": None, lambda n: None,
-                         _threading.Event(), result)
+    cleaner._run_archive(D(), cfg, targets, {},
+                         (lambda m, s="info": logs.append(m)) if logs is not None else (lambda m, s="info": None),
+                         lambda n: None, _threading.Event(), result)
     return result, opened, handled, cfg.progress_file
 
 
@@ -641,3 +643,143 @@ def test_archive_run_does_not_retry_foreign_author(tmp_path, monkeypatch):
     cleaner._run_archive(D(), cfg, ["1"], {}, lambda m, s="info": None, lambda n: None,
                          _threading.Event(), result)
     assert len(calls) == 1 and result["skipped"] == 1
+
+
+# --- X silme sınırı, yalnızca gönderiler, arayüz özeti (hepsi MOCK veri) ---------
+
+@pytest.mark.parametrize("text", [
+    "Bir sorun oluştu. Gönderinizi bir dakika sonra tekrar deneyin.",
+    "Something went wrong, but don't fret — let's give it another shot.",
+    "You are over the daily limit for sending posts. Try again later.",
+])
+def test_limit_text_matches_x_errors(text):
+    assert cleaner.is_limit_text(text)
+
+
+@pytest.mark.parametrize("text", ["Gönderin silindi", "Your post was deleted", "Bağlantı kopyalandı", ""])
+def test_limit_text_ignores_normal_toasts(text):
+    assert not cleaner.is_limit_text(text)
+
+
+def _limited_then(outcomes):
+    seq = list(outcomes)
+
+    def handle(d, art, c, s, known=None, why=None, tid=None):
+        out = seq.pop(0) if seq else "deleted"
+        if out == "limited" and why is not None:
+            why.append("Bir sorun oluştu. Bir dakika sonra tekrar deneyin.")
+        return out
+    return handle
+
+
+def test_archive_run_waits_and_retries_same_tweet_on_limit(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(cleaner, "_wait_limit", lambda m, log, stop: (waits.append(m), True)[1])
+    logs = []
+    res, opened, _, prog = _archive_run(tmp_path, monkeypatch, {"1", "2"}, ["1", "2"],
+                                        handle=_limited_then(["deleted", "limited", "limited", "deleted"]), logs=logs)
+    assert opened == ["1", "2", "2", "2"]            # aynı tweet bekledikten sonra yeniden denendi
+    assert waits == [1, 3]                           # artan bekleme
+    assert res["deleted"] == 2 and res["reason"] == "finished"
+    assert open(prog).read().splitlines() == ["1 silindi", "2 silindi"]
+    assert any("sınır" in m for m in logs)
+
+
+def test_archive_run_limit_resets_after_success(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(cleaner, "_wait_limit", lambda m, log, stop: (waits.append(m), True)[1])
+    _archive_run(tmp_path, monkeypatch, {"1", "2"}, ["1", "2"],
+                 handle=_limited_then(["limited", "deleted", "limited", "deleted"]))
+    assert waits == [1, 1]
+
+
+def test_archive_run_gives_up_after_long_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(cleaner, "_wait_limit", lambda m, log, stop: True)
+    res, opened, _, prog = _archive_run(tmp_path, monkeypatch, {"1", "2"}, ["1", "2"],
+                                        handle=_limited_then(["limited"] * 50))
+    assert res["reason"] == "rate_limited" and res["deleted"] == 0
+    assert opened == ["1"] * (len(cleaner.LIMIT_WAITS_MIN) + 1)
+    assert not os.path.exists(prog)                  # silinmeyen hiçbir şey kaydedilmedi
+
+
+def test_archive_run_unsure_streak_counts_as_limit(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(cleaner, "_wait_limit", lambda m, log, stop: (waits.append(m), True)[1])
+    ids = ["1", "2", "3", "4"]
+    res, opened, _, prog = _archive_run(tmp_path, monkeypatch, set(ids), ids,
+                                        handle=_limited_then(["unsure"] * cleaner.UNSURE_STREAK + ["deleted"] * 5))
+    assert waits == [1]
+    assert opened == ["1", "2", "3", "3", "4"]
+    assert open(prog).read().splitlines() == ["3 silindi", "4 silindi"]   # "unsure" olanlar kaydedilmez
+
+
+def test_archive_run_stop_during_limit_wait(tmp_path, monkeypatch):
+    monkeypatch.setattr(cleaner, "_wait_limit", lambda m, log, stop: False)
+    res, opened, _, prog = _archive_run(tmp_path, monkeypatch, {"1", "2"}, ["1", "2"],
+                                        handle=_limited_then(["limited"]))
+    assert opened == ["1"] and res["deleted"] == 0 and not os.path.exists(prog)
+
+
+def test_wait_limit_logs_every_minute(monkeypatch):
+    logs = []
+
+    class Ev:
+        def wait(self, t):
+            return False
+
+        def is_set(self):
+            return False
+    assert cleaner._wait_limit(3, lambda m, s="info": logs.append(m), Ev()) is True
+    assert logs == ["Bekleniyor... kalan 2 dk.", "Bekleniyor... kalan 1 dk."]
+
+
+def test_archive_run_retry_missing(tmp_path, monkeypatch):
+    prog = tmp_path / "ilerleme.txt"
+    prog.write_text("1 silindi\n2 yok\n")
+    _, opened, _, _ = _archive_run(tmp_path, monkeypatch, {"2", "3"}, ["1", "2", "3"], progress=str(prog))
+    assert opened == ["3"]
+    prog.write_text("1 silindi\n2 yok\n")
+    _, opened, _, _ = _archive_run(tmp_path, monkeypatch, {"2", "3"}, ["1", "2", "3"], progress=str(prog),
+                                   retry_missing=True)
+    assert opened == ["2", "3"]
+
+
+def test_load_progress_retry_missing_keeps_later_deleted(tmp_path):
+    p = str(tmp_path / "ilerleme.txt")
+    cleaner._record(p, ["1"], "yok")
+    cleaner._record(p, ["1", "2"], "silindi")
+    cleaner._record(p, ["3"], "yok")
+    assert cleaner.load_progress(p, retry_missing=True) == {"1", "2"}
+
+
+def test_archive_targets_only_posts():
+    tweets = cleaner.parse_archive_js("window.YTD.tweets.part0 = " + _json.dumps(MOCK_ARCHIVE))
+    ids, _ = cleaner.archive_targets(tweets, only_replies=False, only_posts=True)
+    assert ids == ["300"]                            # yanıtlar ve repost hariç
+
+
+def test_config_rejects_both_kinds(tmp_path):
+    import sys as _sys
+    cfg = Config(username="kullanici", browser_path=_sys.executable, only_replies=True, only_posts=True)
+    with pytest.raises(ValueError):
+        cfg.validate()
+    assert Config(username="a", only_posts=True).kind == "posts"
+    assert Config(username="a").kind == "all"
+
+
+def test_only_posts_leaves_replies():
+    drv = _ReplyFakeDriver("/kullanici", "/kullanici/status/201", [])
+    cfg = Config(username="kullanici", only_posts=True)
+    assert cleaner._handle_article(drv, object(), cfg, _threading.Event(), {"201": True}) == "not_post"
+
+
+def test_archive_summary_counts_only(tmp_path):
+    from archive import archive_summary
+    f = tmp_path / "tweets.js"
+    f.write_text("window.YTD.tweets.part0 = " + _json.dumps(MOCK_ARCHIVE), encoding="utf-8")
+    (tmp_path / "xcleaner_ilerleme.txt").write_text("99 yok\n99 silindi\n120 yok\n")
+    d = archive_summary(str(f))
+    assert d["toplam"] == 5 and d["repost"] == 1
+    assert d["yanıt"] == {"toplam": 3, "silindi": 1, "yok": 1, "kalan": 1}
+    assert d["gönderi"] == {"toplam": 1, "silindi": 0, "yok": 0, "kalan": 1}
+    assert "eski yanıt" not in _json.dumps(d, ensure_ascii=False)

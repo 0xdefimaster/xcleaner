@@ -75,7 +75,8 @@ def load_archive(path: str) -> list[dict]:
     return list(seen.values())
 
 
-def archive_targets(tweets: list[dict], only_replies: bool) -> tuple[list[str], dict]:
+def archive_targets(tweets: list[dict], only_replies: bool,
+                    only_posts: bool = False) -> tuple[list[str], dict]:
     """Silinecek tweet ID'leri (en eskiden yeniye) ve özet sayılar."""
     stats = {"toplam": len(tweets), "yanıt": 0, "repost": 0, "gönderi": 0}
     ids = []
@@ -87,8 +88,9 @@ def archive_targets(tweets: list[dict], only_replies: bool) -> tuple[list[str], 
             stats["yanıt"] += 1
         else:
             stats["gönderi"] += 1
-        if t["reply_to"] or not only_replies:
-            ids.append(t["id"])
+        if (only_replies and not t["reply_to"]) or (only_posts and t["reply_to"]):
+            continue
+        ids.append(t["id"])
     ids.sort(key=int)                         # tweet ID'leri zamanla artar: en eski önce
     return ids, stats
 
@@ -98,11 +100,14 @@ def default_progress_path(archive: str) -> str:
     return str((p.parent if p.is_file() else p) / PROGRESS_NAME)
 
 
-def load_progress(path: str) -> set:
-    """Daha önce işlenmiş (silinmiş ya da sayfası olmayan) tweet ID'leri."""
+def load_progress(path: str, retry_missing: bool = False) -> set:
+    """Daha önce işlenmiş (silinmiş ya da sayfası olmayan) tweet ID'leri.
+    retry_missing: "yok" (sayfası bulunamadı) kayıtları sayılmaz, yeniden denenir."""
     try:
         with open(path, encoding="utf-8") as fh:
-            return {ln.split()[0] for ln in fh if ln.strip() and ln.split()[0].isdigit()}
+            rows = [ln.split() for ln in fh if ln.strip()]
+        return {r[0] for r in rows if r[0].isdigit()
+                and not (retry_missing and len(r) > 1 and r[1] == "yok")}
     except FileNotFoundError:
         return set()
 
@@ -111,3 +116,33 @@ def _record(path: str, ids, status: str) -> None:
     with open(path, "a", encoding="utf-8") as fh:
         for i in ids:
             fh.write(f"{i} {status}\n")
+
+
+def archive_summary(path: str, progress_file: str = "") -> dict:
+    """Arayüz için yalnızca sayılar: türlere göre toplam ve kalan (metin/ID/kullanıcı adı yok)."""
+    tweets = load_archive(path)
+    prog = progress_file or default_progress_path(path)
+    try:
+        with open(prog, encoding="utf-8") as fh:
+            state: dict = {}
+            for ln in fh:
+                parts = ln.split()
+                if len(parts) > 1 and parts[0].isdigit() and state.get(parts[0]) != "silindi":
+                    state[parts[0]] = parts[1]
+    except FileNotFoundError:
+        state = {}
+    out = {"toplam": len(tweets), "repost": 0}
+    for key in ("yanıt", "gönderi"):
+        out[key] = {"toplam": 0, "silindi": 0, "yok": 0, "kalan": 0}
+    for t in tweets:
+        if t["retweet"]:
+            out["repost"] += 1
+            continue
+        b = out["yanıt" if t["reply_to"] else "gönderi"]
+        b["toplam"] += 1
+        st = state.get(t["id"])
+        if st in ("silindi", "yok"):
+            b[st] += 1
+        else:
+            b["kalan"] += 1
+    return out

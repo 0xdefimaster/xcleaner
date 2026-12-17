@@ -52,6 +52,10 @@ def main() -> int:
                         "$env:XCLEANER_AUTH_TOKEN = (Get-Clipboard).Trim()); yoksa sorar. Hiçbir yere kaydedilmez.")
     p.add_argument("--only-replies", action="store_true",
                    help="Yalnızca yanıtlarını sil; normal gönderilere dokunma")
+    p.add_argument("--only-posts", action="store_true",
+                   help="Yalnızca normal gönderilerini sil; yanıtlara dokunma")
+    p.add_argument("--retry-missing", action="store_true",
+                   help="Arşiv modu: daha önce 'bulunamadı' diye geçilen tweet'leri yeniden dene")
     p.add_argument("--archive", default="",
                    help="X arşivindeki tweets.js ya da açılmış arşiv klasörü: listeyi arşivden alıp "
                         "her tweet'in sayfasına tek tek gider (profilde görünmeyen eski tweet'ler için)")
@@ -87,7 +91,7 @@ def main() -> int:
     cfg = Config(
         username=args.username, browser_path=args.browser, profile_dir=args.profile,
         attach=args.attach, dry_run=args.dry_run, only_replies=args.only_replies,
-        archive=args.archive, progress_file=args.progress, auth_token=token, max_delete=args.max_delete,
+        only_posts=args.only_posts, retry_missing=args.retry_missing, archive=args.archive, progress_file=args.progress, auth_token=token, max_delete=args.max_delete,
         min_delay=args.delay_min, max_delay=args.delay_max,
     )
     try:
@@ -97,7 +101,8 @@ def main() -> int:
         return 2
 
     if not cfg.dry_run and not args.yes:
-        what = "yanıtlar" if cfg.only_replies else "gönderi ve yanıtlar"
+        what = {"replies": "yanıtlar", "posts": "normal gönderiler (yanıtlar hariç)"}.get(
+            cfg.kind, "gönderi ve yanıtlar")
         print(f"@{cfg.username} hesabındaki {what} KALICI olarak silinecek. Bu geri alınamaz.")
         if input("Devam etmek için 'evet' yaz: ").strip().lower() not in {"evet", "yes", "e", "y"}:
             print("İptal edildi.")

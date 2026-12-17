@@ -19,6 +19,7 @@ import uvicorn
 from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse
 
+from archive import archive_summary, find_archive_files
 from cleaner import Config, run
 
 INDEX = Path(__file__).parent / "frontend" / "index.html"
@@ -57,6 +58,8 @@ async def start(
     attach: str = Form(""),
     dry_run: bool = Form(False),
     only_replies: bool = Form(False),
+    kind: str = Form(""),
+    retry_missing: bool = Form(False),
     archive: str = Form(""),
     auth_token: str = Form(""),
     max_delete: int = Form(0),
@@ -66,9 +69,14 @@ async def start(
     if any(j.status == "running" for j in jobs.values()):
         raise HTTPException(409, "Zaten çalışan bir işlem var.")
 
+    if kind not in ("", "replies", "posts", "all"):
+        raise HTTPException(400, "Geçersiz seçim.")
+    if kind:
+        only_replies = kind == "replies"
     cfg = Config(
         username=username, browser_path=browser_path, profile_dir=profile_dir or "browser_profile",
-        attach=attach.strip(), dry_run=dry_run, only_replies=only_replies, archive=archive.strip(), auth_token=auth_token, max_delete=max_delete,
+        attach=attach.strip(), dry_run=dry_run, only_replies=only_replies, only_posts=kind == "posts",
+        retry_missing=retry_missing, archive=archive.strip(), auth_token=auth_token, max_delete=max_delete,
     )
     try:
         cfg.validate()
@@ -79,6 +87,20 @@ async def start(
     job_id = uuid.uuid4().hex[:8]
     jobs[job_id] = Job(cfg=cfg)
     return {"job_id": job_id}
+
+
+@app.post("/archive-info")
+async def archive_info(request: Request, archive: str = Form(...)):
+    """Arşivdeki yanıt/gönderi sayıları ve kalanlar. Yalnızca sayı döner (metin, ID yok)."""
+    if not origin_ok(request.headers.get("origin")):
+        raise HTTPException(403, "İzin verilmeyen kaynak.")
+    path = str(Path(archive.strip().strip('"')).expanduser())
+    if not archive.strip() or not find_archive_files(path):
+        raise HTTPException(400, "Bu konumda tweets.js bulunamadı. Dosyanın kendisini ya da açılmış arşiv klasörünü ver.")
+    try:
+        return await asyncio.get_running_loop().run_in_executor(None, archive_summary, path)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, f"Arşiv okunamadı: {exc}")
 
 
 @app.post("/stop/{job_id}")
@@ -119,9 +141,12 @@ async def ws(websocket: WebSocket, job_id: str):
         job.total = n
         emit("count", total=n)
 
+    def progress(done: int, total: int):
+        emit("progress", done=done, total=total)
+
     def work():
         try:
-            run(job.cfg, log, count, job.stop)
+            run(job.cfg, log, count, job.stop, progress)
         except Exception as exc:  # noqa: BLE001 - kullanıcıya göster
             log(f"Hata: {exc}", "error")
         finally:

@@ -17,7 +17,7 @@
   .warn { font-size:11px; color:var(--red); margin-bottom:18px; line-height:1.5; }
   .field { margin-bottom:14px; }
   .field label { display:block; font-size:10px; letter-spacing:.12em; color:var(--muted); margin-bottom:6px; }
-  .field input[type=text], .field input[type=number] { width:100%; background:var(--bg); border:1px solid var(--border);
+  .field input[type=text], .field input[type=number], .field input[type=password] { width:100%; background:var(--bg); border:1px solid var(--border);
          color:var(--text); padding:10px 12px; font:inherit; font-size:12px; outline:none; }
   .field input:focus { border-color:var(--accent); }
   .field select { width:100%; background:var(--bg); border:1px solid var(--border); color:var(--text); padding:10px 12px; font:inherit; font-size:12px; }
@@ -31,6 +31,23 @@
   .terminal { background:#0d0d0d; border:1px solid var(--border); }
   .t-body { padding:15px; height:220px; overflow-y:auto; font-size:11px; line-height:1.6; }
   .li{color:var(--muted)} .le{color:var(--red)} .ls{color:var(--green)}
+  .kinds { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:8px; }
+  .kind { border:1px solid var(--border); background:var(--bg); padding:12px 8px; cursor:pointer; text-align:center; font-size:12px; }
+  .kind input { display:none; }
+  .kind b { display:block; font-family:system-ui,sans-serif; font-size:14px; margin-bottom:3px; }
+  .kind small { color:var(--muted); font-size:10px; }
+  .kind:has(input:checked) { border-color:var(--accent); color:var(--accent); }
+  .kind:has(input:checked) small { color:var(--accent); opacity:.8; }
+  .row { display:flex; gap:8px; }
+  .row input { flex:1; }
+  .btn2 { padding:0 14px; background:transparent; color:var(--accent); border:1px solid var(--accent); font:inherit; font-size:11px; cursor:pointer; white-space:nowrap; }
+  .stats { font-size:11px; color:var(--muted); line-height:1.7; margin-top:8px; display:none; }
+  .stats b { color:var(--text); }
+  .hint { font-size:10px; color:var(--muted); margin-top:5px; line-height:1.5; }
+  .bar { height:6px; background:var(--border); margin-top:10px; }
+  .bar > div { height:100%; width:0; background:var(--accent); transition:width .4s; }
+  .status { font-size:11px; color:var(--muted); margin-top:8px; min-height:16px; }
+  .status.wait { color:var(--red); }
   .counter { text-align:center; padding:15px; border:1px solid var(--border); margin-top:10px; }
   .c-num { font-size:48px; font-weight:800; color:var(--accent); font-family:system-ui,sans-serif; }
   .c-lbl { font-size:10px; color:var(--muted); letter-spacing:.12em; }
@@ -48,6 +65,34 @@
     <div class="field">
       <label for="uname">X KULLANICI ADIN VEYA PROFİL LİNKİ</label>
       <input type="text" id="uname" placeholder="kullanici_adi ya da https://x.com/kullanici_adi" autocomplete="off">
+    </div>
+    <div class="field">
+      <label>NE SİLİNSİN?</label>
+      <div class="kinds">
+        <label class="kind"><input type="radio" name="kind" value="replies" checked><b>Yanıtlarım</b><small id="kReplies">gönderilere dokunmaz</small></label>
+        <label class="kind"><input type="radio" name="kind" value="posts"><b>Gönderilerim</b><small id="kPosts">yanıtlara dokunmaz</small></label>
+        <label class="kind"><input type="radio" name="kind" value="all"><b>Hepsi</b><small id="kAll">yanıt + gönderi</small></label>
+      </div>
+      <div class="hint">Repost'lara hiçbir seçenekte dokunulmaz.</div>
+    </div>
+    <div class="field">
+      <label for="archivePath">X ARŞİVİ: tweets.js (önerilir: profilde görünmeyen eski tweet'leri de bulur)</label>
+      <div class="row">
+        <input type="text" id="archivePath" placeholder="C:\Users\...\Desktop\tweets.js">
+        <button class="btn2" id="infoBtn" type="button">Arşivi oku</button>
+      </div>
+      <div class="stats" id="stats"></div>
+    </div>
+    <div class="field">
+      <label for="maxDel">BU SEFERDE EN FAZLA KAÇ TANE (0 = hepsi)</label>
+      <input type="number" id="maxDel" value="500" min="0">
+    </div>
+    <div class="field">
+      <label for="authToken">X GİRİŞ EKRANI AÇILMIYORSA: auth_token ÇEREZİ (opsiyonel)</label>
+      <input type="password" id="authToken" autocomplete="off"
+             placeholder="buraya yapıştır (Ctrl+V çalışır, ekranda görünmez)">
+      <div class="hint">Normal tarayıcında x.com açıkken: F12 &gt; Application &gt; Cookies &gt; https://x.com &gt; auth_token &gt; Value.
+        Hiçbir yere kaydedilmez; kimseyle paylaşma.</div>
     </div>
     <div class="field">
       <label for="browserSel">HANGİ TARAYICI? (X'e bu tarayıcıda giriş yapacaksın)</label>
@@ -70,32 +115,21 @@
 
     <details>
       <summary>Gelişmiş</summary>
-      <div class="field">
-        <label for="maxDel">EN FAZLA KAÇ GÖNDERİ (0 = sınırsız)</label>
-        <input type="number" id="maxDel" value="0" min="0">
-      </div>
-      <div class="field">
-        <label for="authToken">X GİRİŞ EKRANI ÇALIŞMIYORSA: auth_token ÇEREZİ (opsiyonel)</label>
-        <input type="password" id="authToken" autocomplete="off"
-               placeholder="Normal tarayıcı: F12 > Application > Cookies > x.com > auth_token">
-      </div>
+      <label class="check"><input type="checkbox" id="retryMissing"> Arşiv modu: daha önce "bulunamadı" diye geçilenleri yeniden dene</label>
       <div class="field">
         <label for="attach">AÇIK TARAYICIYA BAĞLAN (host:port, opsiyonel)</label>
         <input type="text" id="attach" placeholder="127.0.0.1:9222">
       </div>
     </details>
 
-    <div class="field">
-      <label for="archivePath">X ARŞİVİ (opsiyonel, 8 binlerce tweet için önerilir)</label>
-      <input type="text" id="archivePath" placeholder="C:\Users\...\twitter-arşiv\data\tweets.js ya da arşiv klasörü">
-    </div>
-    <label class="check"><input type="checkbox" id="onlyReplies"> Yalnızca yanıtlarımı sil (normal gönderilere dokunma)</label>
     <label class="check"><input type="checkbox" id="dry" checked> Deneme modu (hiçbir şey silme, sadece say)</label>
     <button class="btn" id="startBtn">Başlat →</button>
   </div>
 
   <div id="run">
     <div class="terminal"><div class="t-body" id="tBody"></div></div>
+    <div class="bar"><div id="barFill"></div></div>
+    <div class="status" id="status"></div>
     <div class="counter">
       <div class="c-num" id="cNum">0</div>
       <div class="c-lbl" id="cLbl">SİLİNDİ</div>
@@ -116,13 +150,35 @@
     $('tBody').scrollTop = $('tBody').scrollHeight;
   }
 
+  const kindOf = () => document.querySelector('input[name=kind]:checked').value;
+  const KIND_WORD = { replies: 'yanıtların', posts: 'gönderilerin (yanıtlar hariç)', all: 'gönderi ve yanıtların' };
+
+  $('infoBtn').onclick = async () => {
+    const path = $('archivePath').value.trim();
+    if (!path) return alert('Önce tweets.js dosyasının yolunu yaz.');
+    const fd = new FormData(); fd.append('archive', path);
+    $('stats').style.display = 'block'; $('stats').textContent = 'Okunuyor...';
+    let resp;
+    try { resp = await fetch('/archive-info', { method: 'POST', body: fd }); }
+    catch { $('stats').textContent = 'Sunucuya bağlanılamadı.'; return; }
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok) { $('stats').textContent = d.detail || 'Arşiv okunamadı.'; return; }
+    const r = d['yanıt'], p = d['gönderi'];
+    $('kReplies').textContent = `${r.kalan} kaldı / ${r.toplam}`;
+    $('kPosts').textContent = `${p.kalan} kaldı / ${p.toplam}`;
+    $('kAll').textContent = `${r.kalan + p.kalan} kaldı / ${r.toplam + p.toplam}`;
+    $('stats').innerHTML = `Arşivde <b>${d.toplam}</b> tweet: <b>${r.toplam}</b> yanıt, <b>${p.toplam}</b> gönderi, <b>${d.repost}</b> repost.<br>` +
+      `Yanıtlar: <b>${r.silindi}</b> silindi, <b>${r.yok}</b> zaten yoktu, <b>${r.kalan}</b> kaldı.<br>` +
+      `Gönderiler: <b>${p.silindi}</b> silindi, <b>${p.yok}</b> zaten yoktu, <b>${p.kalan}</b> kaldı.`;
+  };
+
   $('startBtn').onclick = async () => {
     const dry = $('dry').checked;
-    const onlyReplies = $('onlyReplies').checked;
+    const kind = kindOf();
     const user = $('uname').value.trim();
     if (!user) return alert('Kullanıcı adı ya da profil linki gerekli.');
     const shown = (user.match(/(?:x|twitter)\.com\/([^\/?#\s]+)/i) || [0, user.replace(/^@/, '')])[1];
-    if (!dry && !confirm('@' + shown + ' hesabındaki ' + (onlyReplies ? 'yanıtlar' : 'gönderiler') + ' kalıcı olarak silinecek. Devam edilsin mi?')) return;
+    if (!dry && !confirm('@' + shown + ' hesabındaki ' + KIND_WORD[kind] + ' kalıcı olarak silinecek. Devam edilsin mi?')) return;
 
     const fd = new FormData();
     fd.append('username', user);
@@ -131,7 +187,8 @@
     fd.append('attach', $('attach').value.trim());
     fd.append('max_delete', $('maxDel').value || '0');
     fd.append('dry_run', dry ? 'true' : 'false');
-    fd.append('only_replies', onlyReplies ? 'true' : 'false');
+    fd.append('kind', kind);
+    fd.append('retry_missing', $('retryMissing').checked ? 'true' : 'false');
     fd.append('archive', $('archivePath').value.trim());
     fd.append('auth_token', $('authToken').value.trim());
 
@@ -152,7 +209,16 @@
     const ws = new WebSocket(`${proto}://${location.host}/ws/${jobId}`);
     ws.onmessage = (e) => {
       const d = JSON.parse(e.data);
-      if (d.type === 'log') addLog(d.msg, d.status);
+      if (d.type === 'log') {
+        addLog(d.msg, d.status);
+        const wait = /bekleniyor|sınır/i.test(d.msg) && d.status !== 'success';
+        $('status').className = 'status' + (wait ? ' wait' : '');
+        $('status').textContent = wait ? d.msg : '';
+      }
+      if (d.type === 'progress' && d.total) {
+        $('barFill').style.width = (100 * d.done / d.total).toFixed(1) + '%';
+        if (!$('status').classList.contains('wait')) $('status').textContent = `${d.done} / ${d.total} bakıldı`;
+      }
       if (d.type === 'count') $('cNum').textContent = d.total;
       if (d.type === 'done') { $('stopBtn').textContent = 'Yeniden başla'; $('stopBtn').onclick = () => location.reload(); }
     };
