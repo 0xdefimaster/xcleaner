@@ -202,7 +202,7 @@ Yalnızca sayıları yazar (yanıt / kendi thread'ine yanıt / normal gönderi /
 | `--browser` | `brave`, `chrome`, `edge`, `chromium` ya da .exe yolu | varsayılan tarayıcın |
 | `--profile KLASÖR` | Tarayıcı profil klasörü | `./browser_profile` |
 | `--attach HOST:PORT` | Açık bir tarayıcıya bağlan (gelişmiş) | – |
-| `--cookie-login` | X giriş ekranı açılan pencerede çalışmıyorsa: normal tarayıcındaki `auth_token` çerezini sorar (görünmez girilir, kaydedilmez; oturum aracın profilinde kalır) | kapalı |
+| `--cookie-login` | X giriş ekranı açılan pencerede çalışmıyorsa: normal tarayıcındaki `auth_token` çerezini kullanır. Önce `XCLEANER_AUTH_TOKEN` ortam değişkenine bakar (PowerShell: kopyaladıktan sonra `$env:XCLEANER_AUTH_TOKEN = (Get-Clipboard).Trim()`), yoksa sorar. Kaydedilmez; oturum aracın profilinde kalır. | kapalı |
 | `--yes` | Onay sorusunu atla | kapalı |
 
 Hiçbir şey vermezsen araç varsayılan tarayıcını kullanır (Chrome/Edge/Brave/Chromium ise; Firefox ve Safari desteklenmez, bu durumda kurulu olan ilk Chromium tabanlı tarayıcı seçilir). İstersen adıyla seçebilirsin: `--browser brave`, `--browser chrome`, `--browser edge`. Bulunamazsa tam yolu ver: `--browser "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"` veya `XCLEANER_BROWSER` ortam değişkenini ayarla.

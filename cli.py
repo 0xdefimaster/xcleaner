@@ -47,8 +47,9 @@ def main() -> int:
                    help="Uzaktan hata ayıklama portu açık bir tarayıcıya bağlan, örn. 127.0.0.1:9222")
     p.add_argument("--dry-run", action="store_true", help="Silmeden yalnızca say")
     p.add_argument("--cookie-login", action="store_true",
-                   help="Giriş ekranı çalışmıyorsa: normal tarayıcındaki X 'auth_token' çerezini sorar "
-                        "(yazarken görünmez, hiçbir yere kaydedilmez)")
+                   help="Giriş ekranı çalışmıyorsa: normal tarayıcındaki X 'auth_token' çerezini kullanır. "
+                        "XCLEANER_AUTH_TOKEN ortam değişkeninden okur (PowerShell: "
+                        "$env:XCLEANER_AUTH_TOKEN = (Get-Clipboard).Trim()); yoksa sorar. Hiçbir yere kaydedilmez.")
     p.add_argument("--only-replies", action="store_true",
                    help="Yalnızca yanıtlarını sil; normal gönderilere dokunma")
     p.add_argument("--archive", default="",
@@ -64,6 +65,10 @@ def main() -> int:
 
     token = ""
     if args.cookie_login:
+        token = os.environ.get("XCLEANER_AUTH_TOKEN", "")
+        if token.strip():
+            print("auth_token, XCLEANER_AUTH_TOKEN ortam değişkeninden okundu.")
+    if args.cookie_login and not token.strip():
         print("Normal tarayıcında x.com açıkken: F12 > Application (Uygulama) > Cookies (Çerezler) > "
               "https://x.com > auth_token satırının Value değerini kopyala.")
         print("Bu değer hesabının anahtarıdır: kimseyle, hiçbir sohbette paylaşma.")
@@ -72,6 +77,8 @@ def main() -> int:
         if not token.strip():
             token = _clipboard()
             print("Panodan okundu." if token.strip() else "Pano boş ya da okunamadı.")
+
+    if args.cookie_login:
         problem = token_problem(token)
         if problem:
             print(f"Hata: {problem}", file=sys.stderr)
