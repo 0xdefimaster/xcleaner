@@ -494,3 +494,54 @@ def test_archive_run_logs_every_tweet(tmp_path, monkeypatch):
 @pytest.mark.parametrize("sec,expected", [(5, "5 sn"), (125, "2 dk 5 sn"), (3 * 3600 + 7 * 60, "3 sa 7 dk")])
 def test_fmt_dur(sec, expected):
     assert cleaner._fmt_dur(sec) == expected
+
+
+class _TabsDriver:
+    """MOCK: iki sekmeli tarayıcı; gönderiler yalnızca ikinci sekmede."""
+
+    def __init__(self, articles_by_tab, urls):
+        self.articles, self.urls, self.cur = articles_by_tab, urls, "A"
+        outer = self
+
+        class _S:
+            def window(self, h):
+                outer.cur = h
+        self.switch_to = _S()
+
+    window_handles = property(lambda self: list(self.articles))
+    current_window_handle = property(lambda self: self.cur)
+    current_url = property(lambda self: self.urls[self.cur])
+
+    def find_elements(self, *a, **k):
+        return [object()] * self.articles[self.cur]
+
+    def get_cookies(self):
+        return [{"name": "auth_token"}]
+
+
+def test_find_timeline_tab_switches_to_tab_with_posts():
+    d = _TabsDriver({"A": 0, "B": 3}, {"A": "about:blank", "B": "https://x.com/kullanici/with_replies"})
+    assert cleaner._find_timeline_tab(d) is True and d.cur == "B"
+
+
+def test_find_timeline_tab_stays_when_nothing_found():
+    d = _TabsDriver({"A": 0, "B": 0}, {"A": "https://x.com/kullanici", "B": "about:blank"})
+    assert cleaner._find_timeline_tab(d) is False and d.cur == "A"
+
+
+def test_wait_for_timeline_finds_other_tab():
+    d = _TabsDriver({"A": 0, "B": 2}, {"A": "https://x.com/kullanici/with_replies", "B": "https://x.com/kullanici"})
+    ok = cleaner._wait_for_timeline(d, Config(username="kullanici"), "https://x.com/kullanici/with_replies",
+                                    lambda m, lvl="info": None, _threading.Event(), timeout=1)
+    assert ok is True and d.cur == "B"
+
+
+def test_describe_tabs_has_no_secrets():
+    d = _TabsDriver({"A": 0, "B": 0}, {"A": "https://x.com/kullanici/with_replies?x=1", "B": "about:blank"})
+    assert cleaner._describe_tabs(d) == ("sekme sayısı: 2, baktığım sekme: x.com/kullanici/with_replies, "
+                                         "gördüğüm gönderi: 0")
+
+
+def test_describe_tabs_about_blank():
+    d = _TabsDriver({"A": 0}, {"A": "about:blank"})
+    assert "baktığım sekme: about:blank" in cleaner._describe_tabs(d)

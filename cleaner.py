@@ -457,6 +457,51 @@ def _is_logged_in(driver) -> bool:
         return False
 
 
+_ARTICLE_SEL = '[data-testid="primaryColumn"] article'
+
+
+def _count_articles(driver) -> int:
+    return len(driver.find_elements(By.CSS_SELECTOR, _ARTICLE_SEL))
+
+
+def _find_timeline_tab(driver) -> bool:
+    """Gönderilerin göründüğü sekmeyi bulur ve ona geçer. Tarayıcı açılışta birden
+    fazla sekme açabilir (ör. Brave önceki oturumu geri yükler); araç bağlandığı
+    sekme boşsa diğerlerine de bakar."""
+    if _count_articles(driver):
+        return True
+    try:
+        current = driver.current_window_handle
+        handles = list(driver.window_handles)
+    except Exception:
+        return False
+    for h in handles:
+        if h == current:
+            continue
+        try:
+            driver.switch_to.window(h)
+            if urlparse(driver.current_url).netloc.endswith("x.com") and _count_articles(driver):
+                return True
+        except WebDriverException:
+            continue
+    try:
+        driver.switch_to.window(current)
+    except WebDriverException:
+        pass
+    return False
+
+
+def _describe_tabs(driver) -> str:
+    """Bekleme sırasında ne görüldüğünü anlatır (yalnızca adres ve sayılar)."""
+    try:
+        u = urlparse(driver.current_url)
+        n_tabs = len(driver.window_handles)
+        where = f"{u.netloc}{u.path or '/'}" if u.netloc else f"{u.scheme}:{u.path}"
+        return f"sekme sayısı: {n_tabs}, baktığım sekme: {where}, gördüğüm gönderi: {_count_articles(driver)}"
+    except Exception as exc:
+        return f"sekme bilgisi alınamadı ({type(exc).__name__})"
+
+
 def _wait_for_timeline(driver, cfg: Config, url: str, log: LogFn,
                        stop: threading.Event, timeout: float = 300) -> bool:
     """Giriş yapılmasını ve profil akışının görünmesini bekler.
@@ -464,6 +509,7 @@ def _wait_for_timeline(driver, cfg: Config, url: str, log: LogFn,
     deadline = time.time() + timeout
     told_login = told_wait = False
     last_nav = 0.0
+    last_report = time.time()
     user_path = "/" + cfg.username.lower()
     while time.time() < deadline and not stop.is_set():
         if not _is_logged_in(driver):
@@ -477,8 +523,11 @@ def _wait_for_timeline(driver, cfg: Config, url: str, log: LogFn,
         if not told_wait:
             log("Giriş algılandı, profil akışı bekleniyor...", "info")
             told_wait = True
-        if driver.find_elements(By.CSS_SELECTOR, '[data-testid="primaryColumn"] article'):
+        if _find_timeline_tab(driver):
             return True
+        if time.time() - last_report > 15:
+            log(f"Hâlâ bekleniyor ({_describe_tabs(driver)}).", "info")
+            last_report = time.time()
         path = urlparse(driver.current_url).path.lower()
         if not path.startswith(user_path) and time.time() - last_nav > 8:
             driver.get(url)  # giriş sonrası /home'a düştüyse profile dön (en fazla 8 sn'de bir)
