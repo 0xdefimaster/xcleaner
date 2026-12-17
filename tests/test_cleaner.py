@@ -314,7 +314,7 @@ def test_parse_archive_js():
 
 def test_parse_archive_js_accepts_unwrapped_items():
     tweets = cleaner.parse_archive_js(_archive_text([{"id_str": "7", "in_reply_to_status_id_str": "1"}]))
-    assert tweets == [{"id": "7", "reply_to": "1", "reply_to_user": "", "retweet": False}]
+    assert tweets == [{"id": "7", "reply_to": "1", "reply_to_user": "", "retweet": False, "created_at": ""}]
 
 
 @pytest.mark.parametrize("text", ["", "{}", "var x = 1", "window.YTD.tweets.part0 = {}"])
@@ -419,3 +419,17 @@ def test_archive_run_dry_run_writes_no_progress(tmp_path, monkeypatch):
 def test_archive_run_respects_max(tmp_path, monkeypatch):
     res, _, handled, _ = _archive_run(tmp_path, monkeypatch, {"1", "2", "3"}, ["1", "2", "3"], max_delete=2)
     assert res["deleted"] == 2 and res["reason"] == "max_reached"
+
+
+def test_arsiv_say_prints_only_counts(tmp_path, capsys):
+    import arsiv_say
+    items = [dict(i) for i in MOCK_ARCHIVE]
+    items[1] = {"tweet": {**MOCK_ARCHIVE[1]["tweet"], "created_at": "Wed Oct 10 20:19:24 +0000 2018"}}
+    (tmp_path / "tweets.js").write_text(_archive_text(items), encoding="utf-8")
+    assert arsiv_say.main(["arsiv_say.py", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "Yanıt               : 3" in out and "Repost              : 1" in out
+    assert "kendi tweet'ine (thread devamı, arşivde duran): 1" in out
+    assert "hedef: 3 yanıt" in out and "2018" in out
+    for secret in ("normal gönderi", "eski yanıt", "@a", "kullanici", "1000"):
+        assert secret not in out                 # metin, kullanıcı adı, ID yazılmaz

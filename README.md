@@ -180,6 +180,14 @@ Profil sayfası kaydırılarak çok eski tweet'lere genelde ulaşılamaz; X akı
 - **Süre:** Her tweet için sayfa açılışı + bekleme süresi: binlerce tweet saatler sürer. Araç başta tahmini süreyi yazar. İşi parçalara bölebilirsin (`--max`).
 - **Deneme:** Önce `--dry-run --max 20` ile birkaç tweet'in bulunup "silinebilir" dendiğini gör.
 
+**Arşivde kaç yanıt var?** Hiçbir şey silmeden, internete bağlanmadan saymak için:
+
+```bash
+python arsiv_say.py "C:\Users\ben\twitter-arsiv"
+```
+
+Yalnızca sayıları yazar (yanıt / kendi thread'ine yanıt / normal gönderi / repost, yıllara göre). Tweet metni, kullanıcı adı ya da ID göstermez; Selenium gerektirmez.
+
 Çalışırken **Ctrl+C** ile güvenle durdurabilirsin.
 
 | Seçenek | Anlamı | Varsayılan |
