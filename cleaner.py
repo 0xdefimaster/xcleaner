@@ -64,10 +64,53 @@ DELETE_WORDS = {
     "excluir", "удалить", "削除", "삭제", "حذف",
 }
 
-_AUTHOR_JS = """
+_AUTHOR_JS = r"""
 const a = arguments[0];
 const n = a.querySelector('[data-testid="User-Name"] a[href]');
-return n ? n.getAttribute('href') : null;
+if (n) return n.getAttribute('href');
+// X data-testid'leri kaldırdıysa: gönderinin kendi bağlantısı (zaman damgası) /<yazar>/status/<id>
+for (const l of a.querySelectorAll('a[href*="/status/"]')) {
+  if (l.querySelector('time')) {
+    const m = (l.getAttribute('href') || '').match(/^(?:https?:\/\/[^\/]+)?\/([^\/?#]+)\/status\//);
+    return m ? '/' + m[1] : null;
+  }
+}
+return null;
+"""
+
+# Gönderilerin durduğu ana sütun: önce eski data-testid, yoksa <main>, o da yoksa sayfa.
+# İç içe (alıntı) gönderiler sayılmaz.
+_ROOT_JS = """
+const __root = document.querySelector('[data-testid="primaryColumn"]') || document.querySelector('main') || document.body;
+const __top = (sel) => [...__root.querySelectorAll(sel)].filter(a => !a.parentElement || !a.parentElement.closest('article'));
+"""
+_ARTICLES_JS = _ROOT_JS + "return __top('article:not([data-xc-skip])');"
+_COUNT_ARTICLES_JS = _ROOT_JS + "return __top('article').length;"
+
+# Üç nokta düğmesi adayları: eski data-testid, yoksa gönderinin kendi menü açan düğmeleri
+# (sırayla denenir; içinde "Sil" olan menü aranır).
+_CARET_JS = """
+const a = arguments[0];
+const t = a.querySelector('[data-testid="caret"]');
+if (t) return [t];
+return [...a.querySelectorAll('button[aria-haspopup="menu"], [role="button"][aria-haspopup="menu"]')]
+  .filter(b => b.closest('article') === a);
+"""
+
+_MENU_ITEMS_JS = """
+let it = [...document.querySelectorAll('[role="menuitem"]')];
+if (!it.length) { const m = document.querySelector('[role="menu"]'); if (m) it = [...m.querySelectorAll('[tabindex]')]; }
+return it;
+"""
+
+# Silme onayı: eski data-testid, yoksa açık penceredeki düğmeler (metni Python'da kontrol edilir).
+_CONFIRM_JS = """
+const t = document.querySelector('[data-testid="confirmationSheetConfirm"]');
+if (t) return [t];
+const out = [];
+for (const d of document.querySelectorAll('[role="alertdialog"], [role="dialog"]'))
+  out.push(...d.querySelectorAll('button, [role="button"]'));
+return out;
 """
 
 # Gönderinin kendi bağlantısı: zaman damgası (<time>) bir /status/<id> linkinin içindedir.
@@ -124,10 +167,10 @@ _CAPTURE_JS = r"""
 # Arşiv modu: tweet sayfasında, kendi bağlantısı (zaman damgası linki) bu ID olan
 # gönderiyi bulur. Sayfadaki diğer gönderilere (üstteki ana gönderi, alttaki
 # yanıtlar) asla dokunulmaz.
-_FIND_STATUS_JS = """
+_FIND_STATUS_JS = _ROOT_JS + """
 const id = arguments[0];
 const re = new RegExp('/status/' + id + '(?:[/?#]|$)');
-for (const a of document.querySelectorAll('[data-testid="primaryColumn"] article')) {
+for (const a of __top('article')) {
   for (const l of a.querySelectorAll('a[href*="/status/"]')) {
     if (l.querySelector('time')) { if (re.test(l.getAttribute('href') || '')) return a; break; }
   }
@@ -434,9 +477,7 @@ def _close_menu(driver) -> None:
 
 
 def _next_article(driver):
-    arts = driver.find_elements(
-        By.CSS_SELECTOR, '[data-testid="primaryColumn"] article:not([data-xc-skip])'
-    )
+    arts = driver.execute_script(_ARTICLES_JS) or []
     return arts[0] if arts else None
 
 
@@ -457,14 +498,13 @@ def _is_logged_in(driver) -> bool:
         return False
 
 
-_ARTICLE_SEL = '[data-testid="primaryColumn"] article'
-
 
 # Bekleme teşhisi: yalnızca sayılar ve sekmenin görünür olup olmadığı (içerik yok).
 _DIAG_JS = """
 const q = (s) => document.querySelectorAll(s).length;
 return [document.visibilityState, q('[data-testid="primaryColumn"]'), q('article'),
-        q('[data-testid="tweet"]'), q('[data-testid="cellInnerDiv"]'), q('[data-testid="caret"]')];
+        q('[data-testid="tweet"]'), q('[data-testid="cellInnerDiv"]'), q('[data-testid="caret"]'),
+        q('main'), q('article [aria-haspopup="menu"]')];
 """
 
 
@@ -477,7 +517,10 @@ def _bring_to_front(driver) -> None:
 
 
 def _count_articles(driver) -> int:
-    return len(driver.find_elements(By.CSS_SELECTOR, _ARTICLE_SEL))
+    try:
+        return int(driver.execute_script(_COUNT_ARTICLES_JS) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _find_timeline_tab(driver) -> bool:
@@ -516,9 +559,10 @@ def _describe_tabs(driver) -> str:
         where = f"{u.netloc}{u.path or '/'}" if u.netloc else f"{u.scheme}:{u.path}"
         out = f"sekme sayısı: {n_tabs}, baktığım sekme: {where}, gördüğüm gönderi: {_count_articles(driver)}"
         try:
-            vis, col, art, tw, cell, caret = driver.execute_script(_DIAG_JS)
+            vis, col, art, tw, cell, caret, main, menus = driver.execute_script(_DIAG_JS)
             out += (f"; teşhis: sekme {'görünür' if vis == 'visible' else 'arka planda'}, "
-                    f"primaryColumn={col}, article={art}, tweet={tw}, cellInnerDiv={cell}, caret={caret}")
+                    f"primaryColumn={col}, article={art}, tweet={tw}, cellInnerDiv={cell}, caret={caret}, "
+                    f"main={main}, menü düğmesi={menus}")
         except Exception:
             pass
         return out
@@ -574,8 +618,23 @@ def _reply_status(driver, art, known: dict, stop: threading.Event) -> Optional[b
     return None
 
 
+def _safe_text(el) -> str:
+    try:
+        return el.text or ""
+    except WebDriverException:
+        return ""
+
+
+def _find_confirm(driver):
+    """Silme onay düğmesi ('Sil' / 'Delete' yazan), yoksa None."""
+    for b in driver.execute_script(_CONFIRM_JS) or []:
+        if is_delete_label(_safe_text(b)):
+            return b
+    return None
+
+
 def _handle_article(driver, art, cfg: Config, stop: threading.Event,
-                    known: Optional[dict] = None) -> str:
+                    known: Optional[dict] = None, why: Optional[list] = None) -> str:
     """Tek bir gönderiyi işler.
     'deleted' | 'dry' | 'skipped' | 'unsure' | 'not_reply' | 'unknown' döner."""
     author = driver.execute_script(_AUTHOR_JS, art)
@@ -592,40 +651,48 @@ def _handle_article(driver, art, cfg: Config, stop: threading.Event,
             _mark_skip(driver, art)      # normal gönderi ya da emin değiliz: dokunma
             return "not_reply" if status is False else "unknown"
 
-    try:
-        caret = art.find_element(By.CSS_SELECTOR, '[data-testid="caret"]')
-    except NoSuchElementException:
-        _mark_skip(driver, art)
-        return "skipped"
-
-    driver.execute_script("arguments[0].scrollIntoView({block:'center'});", caret)
-    stop.wait(0.6)
-    driver.execute_script("arguments[0].click();", caret)
-
-    try:
-        items = WebDriverWait(driver, 4).until(
-            lambda d: d.find_elements(By.CSS_SELECTOR, '[role="menuitem"]') or False
-        )
-    except TimeoutException:
+    def skip(reason: str) -> str:
+        if why is not None:
+            why.append(reason)
         _close_menu(driver)
         _mark_skip(driver, art)
         return "skipped"
 
-    target = next((i for i in items if is_delete_label(i.text)), None)
+    carets = driver.execute_script(_CARET_JS, art) or []
+    if not carets:
+        return skip("üç nokta (menü) düğmesi bulunamadı")
+
+    target = None
+    for caret in carets[:4]:             # ilk menü "Sil" içermiyorsa (ör. paylaş) sıradakini dene
+        driver.execute_script("arguments[0].scrollIntoView({block:'center'});", caret)
+        stop.wait(0.6)
+        driver.execute_script("arguments[0].click();", caret)
+        try:
+            items = WebDriverWait(driver, 4).until(lambda d: d.execute_script(_MENU_ITEMS_JS) or False)
+        except TimeoutException:
+            _close_menu(driver)
+            continue
+        target = next((i for i in items if _safe_text(i) and is_delete_label(_safe_text(i))), None)
+        if target is not None:
+            break
+        _close_menu(driver)
+        stop.wait(0.3)
     if target is None:
-        _close_menu(driver)
-        _mark_skip(driver, art)
-        return "skipped"
+        return skip("açılan menülerde 'Sil' seçeneği yok")
     if cfg.dry_run:
         _close_menu(driver)
         _mark_skip(driver, art)
         return "dry"
 
     driver.execute_script("arguments[0].click();", target)
-    confirm = WebDriverWait(driver, 6).until(
-        EC.element_to_be_clickable((By.CSS_SELECTOR, '[data-testid="confirmationSheetConfirm"]'))
-    )
-    confirm.click()
+    try:
+        confirm = WebDriverWait(driver, 6).until(lambda d: _find_confirm(d) or False)
+    except TimeoutException:
+        return skip("silme onay penceresi bulunamadı")
+    try:
+        confirm.click()
+    except WebDriverException:
+        driver.execute_script("arguments[0].click();", confirm)
     try:
         WebDriverWait(driver, 6).until(EC.staleness_of(art))
     except TimeoutException:
@@ -732,7 +799,8 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
             found_any = True
             if streak:
                 flush_missing()
-            outcome = _handle_article(driver, art, cfg, stop, known)
+            why: list = []
+            outcome = _handle_article(driver, art, cfg, stop, known, why)
             errors = 0
         except StaleElementReferenceException:
             log(f"{tag} Sayfa değişti, bu tweet atlandı (sonraki çalıştırmada yeniden denenir).", "error")
@@ -769,7 +837,7 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
             log(f"{tag} Dokunulmadı ({'normal gönderi' if outcome == 'not_reply' else 'emin olunamadı'}): {tid}", "info")
         else:
             result["skipped"] += 1
-            log(f"{tag} Atlandı (silme seçeneği yok ya da yazarı sen değilsin): {tid}", "info")
+            log(f"{tag} Atlandı ({why[0] if why else 'yazarı sen değilsin'}): {tid}", "info")
         stop.wait(random.uniform(1.0, 2.0))   # sayfa açışları arasında da nazik ol
 
     if streak:

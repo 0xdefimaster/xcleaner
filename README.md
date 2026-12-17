@@ -256,7 +256,7 @@ Varsayılan olarak araç ayrı bir `browser_profile/` klasörü kullanır (kayna
 | Silme sonrası "gönderi yerinde kaldı" | Ağ yavaş olabilir ya da X hata verdi; `--delay-min` değerini artırıp yeniden dene |
 | Çok sayıda gönderi kaldı ama durdu | X yeni gönderileri yüklemeyi kesmiş olabilir; aracı yeniden çalıştır |
 
-**X arayüzü değiştiyse:** Seçiciler `cleaner.py` içinde `data-testid` değerleri olarak toplu durur (`caret`, `confirmationSheetConfirm`, `primaryColumn`, `User-Name`). Tarayıcıda F12 ile ilgili öğeyi incele, değer değişmişse burada güncelle. Bulduğun düzeltmeyi PR olarak göndermen çok işe yarar.
+**X arayüzü değiştiyse:** Seçiciler `cleaner.py` başındaki JS parçalarında toplu durur (`_ROOT_JS`, `_AUTHOR_JS`, `_CARET_JS`, `_MENU_ITEMS_JS`, `_CONFIRM_JS`). Önce eski `data-testid` değerleri denenir; X bunları kaldırdığında (Aralık 2026'da görüldü) `<main>`, gönderinin kendi `/status/` bağlantısı, `aria-haspopup="menu"` düğmeleri ve açılan penceredeki "Sil" düğmesi kullanılır. Bekleme sırasında araç 15 sn'de bir sayfada ne bulduğunu (`teşhis: ...`) yazar. Tarayıcıda F12 ile ilgili öğeyi incele, değer değişmişse burada güncelle. Bulduğun düzeltmeyi PR olarak göndermen çok işe yarar.
 
 ## Sık sorulan sorular
 

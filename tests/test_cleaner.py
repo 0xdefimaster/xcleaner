@@ -371,7 +371,7 @@ def _archive_run(tmp_path, monkeypatch, present, targets, dry=False, max_delete=
     monkeypatch.setattr(cleaner, "_open_status",
                         lambda d, c, tid, s, timeout=12.0: (opened.append(tid), tid if tid in present else None)[1])
     monkeypatch.setattr(cleaner, "_handle_article",
-                        lambda d, art, c, s, known=None: (handled.append(art), "dry" if c.dry_run else "deleted")[1])
+                        lambda d, art, c, s, known=None, why=None: (handled.append(art), "dry" if c.dry_run else "deleted")[1])
     monkeypatch.setattr(cleaner, "_wait_for_timeline", lambda *a, **k: True)
     monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
 
@@ -478,7 +478,7 @@ def test_cli_token_problem_never_echoes_token():
 def test_archive_run_logs_every_tweet(tmp_path, monkeypatch):
     logs = []
     monkeypatch.setattr(cleaner, "_open_status", lambda d, c, tid, s, timeout=12.0: tid if tid != "2" else None)
-    monkeypatch.setattr(cleaner, "_handle_article", lambda d, art, c, s, known=None: "dry")
+    monkeypatch.setattr(cleaner, "_handle_article", lambda d, art, c, s, known=None, why=None: "dry")
     monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
     cfg = Config(username="kullanici", only_replies=True, dry_run=True, progress_file=str(tmp_path / "p.txt"))
     result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0,
@@ -515,6 +515,11 @@ class _TabsDriver:
     def find_elements(self, *a, **k):
         return [object()] * self.articles[self.cur]
 
+    def execute_script(self, js, *a):
+        if js == cleaner._COUNT_ARTICLES_JS:
+            return self.articles[self.cur]
+        return None
+
     def get_cookies(self):
         return [{"name": "auth_token"}]
 
@@ -545,3 +550,29 @@ def test_describe_tabs_has_no_secrets():
 def test_describe_tabs_about_blank():
     d = _TabsDriver({"A": 0}, {"A": "about:blank"})
     assert "baktığım sekme: about:blank" in cleaner._describe_tabs(d)
+
+
+# --- data-testid'siz X (Aralık 2026) ---------------------------------------
+# Kullanıcının tarayıcısında X sayfasında data-testid kalmadığı görüldü
+# (primaryColumn=0, tweet=0, caret=0, article=15). Aşağıdaki JS seçicileri
+# tests/mock_x_status_page.html (MOCK, gerçek X HTML'i değil) ile gerçek
+# Chromium'da uçtan uca denendi; burada yalnızca yapısal kontroller var.
+
+def test_selectors_have_testid_free_fallbacks():
+    assert "main" in cleaner._ROOT_JS
+    assert 'aria-haspopup="menu"' in cleaner._CARET_JS
+    assert "alertdialog" in cleaner._CONFIRM_JS
+    assert "/status/" in cleaner._AUTHOR_JS
+
+
+def test_find_confirm_picks_delete_button():
+    class B:
+        def __init__(self, t):
+            self.text = t
+
+    class D:
+        def execute_script(self, js, *a):
+            assert js == cleaner._CONFIRM_JS
+            return [B("İptal"), B("Sil")]
+
+    assert cleaner._find_confirm(D()).text == "Sil"
