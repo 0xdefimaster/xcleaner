@@ -60,6 +60,7 @@ async def start(
     only_replies: bool = Form(False),
     kind: str = Form(""),
     retry_missing: bool = Form(False),
+    mentions_as_replies: bool = Form(True),
     archive: str = Form(""),
     auth_token: str = Form(""),
     max_delete: int = Form(0),
@@ -78,7 +79,7 @@ async def start(
     cfg = Config(
         username=username, browser_path=browser_path, profile_dir=profile_dir or "browser_profile",
         attach=attach.strip(), dry_run=dry_run, only_replies=only_replies, only_posts=kind == "posts",
-        retry_missing=retry_missing, archive=archive.strip(), auth_token=auth_token, max_delete=max_delete,
+        retry_missing=retry_missing, mentions_as_replies=mentions_as_replies, archive=archive.strip(), auth_token=auth_token, max_delete=max_delete,
         window_max=window_max, window_min=window_min,
     )
     try:
@@ -93,7 +94,7 @@ async def start(
 
 
 @app.post("/archive-info")
-async def archive_info(request: Request, archive: str = Form(...)):
+async def archive_info(request: Request, archive: str = Form(...), mentions_as_replies: bool = Form(True)):
     """Arşivdeki yanıt/gönderi sayıları ve kalanlar. Yalnızca sayı döner (metin, ID yok)."""
     if not origin_ok(request.headers.get("origin")):
         raise HTTPException(403, "İzin verilmeyen kaynak.")
@@ -101,7 +102,8 @@ async def archive_info(request: Request, archive: str = Form(...)):
     if not archive.strip() or not find_archive_files(path):
         raise HTTPException(400, "Bu konumda tweets.js bulunamadı. Dosyanın kendisini ya da açılmış arşiv klasörünü ver.")
     try:
-        return await asyncio.get_running_loop().run_in_executor(None, archive_summary, path)
+        return await asyncio.get_running_loop().run_in_executor(
+            None, lambda: archive_summary(path, "", mentions_as_replies))
     except (OSError, ValueError) as exc:
         raise HTTPException(400, f"Arşiv okunamadı: {exc}")
 

@@ -205,6 +205,7 @@ Yalnızca sayıları yazar (yanıt / kendi thread'ine yanıt / normal gönderi /
 | `--only-replies` | Yalnızca yanıtları sil, normal gönderilere dokunma (bkz. [SSS](#sık-sorulan-sorular)) | kapalı |
 | `--only-posts` | Yalnızca normal gönderileri sil, yanıtlara dokunma | kapalı |
 | `--rate N/DK` | Herhangi bir DK dakikada en fazla N silme; dolunca bekler (`0` = kapalı) | `50/20` |
+| `--mentions-are-posts` | "@ad ..." ile başlayan ama X'in yanıt saymadığı tweet'leri normal gönderi say. Varsayılanda bunlar yanıt sayılır: "yanıtlar" bunları da siler, "gönderiler" atlar (arayüzde kutucuk) | kapalı |
 | `--retry-missing` | Arşiv modunda daha önce "bulunamadı" diye geçilenleri yeniden dene | kapalı |
 | `--archive YOL` | Listeyi X arşivinden al (bkz. [Arşiv modu](#arşiv-modu-binlerce-tweet-için)) | – |
 | `--progress DOSYA` | Arşiv modunda ilerleme dosyası | arşivin yanında `xcleaner_ilerleme.txt` |

@@ -326,7 +326,7 @@ def test_parse_archive_js_rejects_other_files(text):
 def test_archive_targets_only_replies_oldest_first():
     ids, stats = cleaner.archive_targets(cleaner.parse_archive_js(_archive_text(MOCK_ARCHIVE)), True)
     assert ids == ["99", "120", "1000"]          # sayısal sıra (metin sırası değil), repost yok
-    assert stats == {"toplam": 5, "yanıt": 3, "repost": 1, "gönderi": 1}
+    assert stats == {"toplam": 5, "yanıt": 3, "repost": 1, "gönderi": 1, "@": 0}
 
 
 def test_archive_targets_all_skips_reposts():
@@ -851,3 +851,37 @@ def test_parse_archive_marks_mention_start():
     tweets = cleaner.parse_archive_js('window.YTD.tweets.part0 = [{"tweet": {"id_str": "1", "full_text": " @a MOCK"}},'
                                       ' {"tweet": {"id_str": "2", "full_text": "MOCK @a"}}]')
     assert [t["mention_start"] for t in tweets] == [True, False]
+
+
+# --- "@ad ..." ile başlayan gönderiler (MOCK) -------------------------------------
+MOCK_MENTIONS = [
+    {"tweet": {"id_str": "1", "full_text": "normal MOCK"}},
+    {"tweet": {"id_str": "2", "full_text": "@biri MOCK anma"}},                     # X'e göre gönderi
+    {"tweet": {"id_str": "3", "full_text": "@biri MOCK yanıt", "in_reply_to_status_id_str": "9"}},
+]
+
+
+def test_mentions_as_replies_in_archive_targets():
+    tw = cleaner.parse_archive_js(_archive_text(MOCK_MENTIONS))
+    assert cleaner.archive_targets(tw, False, True, mentions_as_replies=True)[0] == ["1"]
+    assert cleaner.archive_targets(tw, True, False, mentions_as_replies=True)[0] == ["2", "3"]
+    assert cleaner.archive_targets(tw, False, True, mentions_as_replies=False)[0] == ["1", "2"]
+    assert cleaner.archive_targets(tw, True, False, mentions_as_replies=False)[0] == ["3"]
+    assert cleaner.archive_targets(tw, True, False)[1]["@"] == 1
+
+
+def test_classify_tweets_mentions_as_replies():
+    payload = {"a": [{"rest_id": "5", "legacy": {"full_text": "@x MOCK", "in_reply_to_status_id_str": None}},
+                     {"rest_id": "6", "legacy": {"full_text": "MOCK", "in_reply_to_status_id_str": None}}]}
+    assert cleaner.classify_tweets(payload) == {"5": False, "6": False}
+    assert cleaner.classify_tweets(payload, mentions_as_replies=True) == {"5": True, "6": False}
+
+
+def test_archive_summary_mentions(tmp_path):
+    from archive import archive_summary
+    f = tmp_path / "tweets.js"
+    f.write_text(_archive_text(MOCK_MENTIONS), encoding="utf-8")
+    d = archive_summary(str(f))
+    assert d["@"] == 1 and d["yanıt"]["toplam"] == 2 and d["gönderi"]["toplam"] == 1
+    d = archive_summary(str(f), mentions_as_replies=False)
+    assert d["yanıt"]["toplam"] == 1 and d["gönderi"]["toplam"] == 2

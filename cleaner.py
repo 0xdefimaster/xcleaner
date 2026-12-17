@@ -29,6 +29,7 @@ from archive import (  # noqa: F401  (testler ve geriye uyumluluk için cleaner.
     PROGRESS_NAME,
     _record,
     archive_targets,
+    is_reply,
     default_progress_path,
     find_archive_files,
     load_archive,
@@ -258,7 +259,7 @@ def status_id_from_href(href: Optional[str]) -> Optional[str]:
     return m.group(1) if m else None
 
 
-def classify_tweets(payload, out: Optional[dict] = None) -> dict:
+def classify_tweets(payload, out: Optional[dict] = None, mentions_as_replies: bool = False) -> dict:
     """X GraphQL yanıtından {gönderi_id: yanıt_mı} sözlüğü çıkarır.
 
     Gönderi nesnesi: 'rest_id' ve içinde 'full_text' ya da 'conversation_id_str'
@@ -275,7 +276,8 @@ def classify_tweets(payload, out: Optional[dict] = None) -> dict:
             rid, legacy = node.get("rest_id"), node.get("legacy")
             if (isinstance(rid, str) and rid.isdigit() and isinstance(legacy, dict)
                     and ("full_text" in legacy or "conversation_id_str" in legacy)):
-                out[rid] = bool(legacy.get("in_reply_to_status_id_str"))
+                out[rid] = bool(legacy.get("in_reply_to_status_id_str")) or (
+                    mentions_as_replies and str(legacy.get("full_text") or "").lstrip().startswith("@"))
             stack.extend(node.values())
         elif isinstance(node, list):
             stack.extend(node)
@@ -285,11 +287,11 @@ def classify_tweets(payload, out: Optional[dict] = None) -> dict:
 MISSING_STREAK = 20     # üst üste bu kadar tweet sayfada bulunamazsa sayfa sağlığı kontrol edilir
 
 
-def _absorb(driver, known: dict) -> None:
+def _absorb(driver, known: dict, mentions_as_replies: bool = False) -> None:
     """Kancanın biriktirdiği GraphQL yanıtlarını alıp sınıflandırır."""
     for text in driver.execute_script(_DRAIN_JS) or []:
         try:
-            classify_tweets(json.loads(text), known)
+            classify_tweets(json.loads(text), known, mentions_as_replies)
         except (ValueError, TypeError):
             continue
 
@@ -404,6 +406,9 @@ class Config:
     dry_run: bool = False           # True: hiçbir şey silmeden say
     only_replies: bool = False      # True: yalnızca yanıtları sil, normal gönderilere dokunma
     only_posts: bool = False        # True: yalnızca normal gönderileri sil, yanıtlara dokunma
+    # "@ad ..." ile başlayan ama X'in yanıt olarak işaretlemediği tweet'ler ekranda yanıt gibi
+    # görünür. True: bunlar yanıt sayılır (yanıtlarla silinir, "yalnızca gönderiler"de atlanır).
+    mentions_as_replies: bool = True
     archive: str = ""               # X arşivi (tweets.js ya da klasör): listeyi arşivden al
     progress_file: str = ""         # arşiv modunda işlenenlerin kaydı (boşsa arşivin yanında)
     retry_missing: bool = False     # arşiv modu: daha önce "bulunamadı" diye geçilenleri yeniden dene
@@ -676,14 +681,14 @@ def _wait_for_timeline(driver, cfg: Config, url: str, log: LogFn,
 
 
 def _reply_status(driver, art, known: dict, stop: threading.Event,
-                  tid: Optional[str] = None) -> Optional[bool]:
+                  tid: Optional[str] = None, mentions_as_replies: bool = False) -> Optional[bool]:
     """True: yanıt, False: normal gönderi, None: bilinmiyor. tid verilirse (arşiv
     modu: gönderi zaten o ID ile bulundu) sayfadan okunmaz."""
     tid = tid or status_id_from_href(driver.execute_script(_STATUS_HREF_JS, art))
     if tid is None:
         return None
     for _ in range(3):                   # veri gönderiden biraz sonra gelmiş olabilir
-        _absorb(driver, known)
+        _absorb(driver, known, mentions_as_replies)
         if tid in known:
             return known[tid]
         stop.wait(0.5)
@@ -786,7 +791,8 @@ def _handle_article(driver, art, cfg: Config, stop: threading.Event,
         if author is None:               # yazarı okunamadıysa seçmeli modda risk alma
             _mark_skip(driver, art)
             return "unknown"
-        status = _reply_status(driver, art, known if known is not None else {}, stop, tid)
+        status = _reply_status(driver, art, known if known is not None else {}, stop, tid,
+                               cfg.mentions_as_replies)
         if status is None:
             _mark_skip(driver, art)      # yanıt mı gönderi mi emin değiliz: dokunma
             return "unknown"
@@ -1222,16 +1228,19 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
             result["reason"] = "archive_invalid"
             log(f"Arşiv okunamadı: {exc}", "error")
             return result
-        known = {t["id"]: bool(t["reply_to"]) for t in tweets}   # arşiv: X'in kendi kaydı
-        targets, stats = archive_targets(tweets, cfg.only_replies, cfg.only_posts)
+        known = {t["id"]: is_reply(t, cfg.mentions_as_replies) for t in tweets}   # arşiv: X'in kendi kaydı
+        targets, stats = archive_targets(tweets, cfg.only_replies, cfg.only_posts, cfg.mentions_as_replies)
         log(f"Arşiv okundu: {stats['toplam']} tweet = {stats['yanıt']} yanıt, {stats['gönderi']} normal gönderi, "
             f"{stats['repost']} repost (repost'lara dokunulmaz). Hedef: {len(targets)} "
             f"{cfg.kind_word}.", "info")
-        if cfg.only_posts:
-            mention = sum(1 for t in tweets if not t["reply_to"] and not t["retweet"] and t.get("mention_start"))
-            if mention:
-                log(f"Not: bu {len(targets)} gönderinin {mention} tanesi @ ile başlıyor (ör. birini anarak). X bunları yanıt "
-                    "olarak işaretlememiş (bir gönderiye bağlı değiller), bu yüzden gönderi sayılıyor.", "info")
+        if stats["@"] and cfg.kind != "all":
+            if cfg.mentions_as_replies:
+                what = "yanıtlarla birlikte silinecek" if cfg.only_replies else "atlanacak"
+                log(f"@ ile başlayan {stats['@']} gönderi (X'e göre yanıt değil, ekranda yanıt gibi) yanıt "
+                    f"sayılıyor: {what}.", "info")
+            else:
+                what = "atlanacak" if cfg.only_replies else "silinecek"
+                log(f"@ ile başlayan {stats['@']} gönderi normal gönderi sayılıyor: {what}.", "info")
         if not targets:
             result["reason"] = "finished"
             log("Arşivde silinecek tweet yok.", "info")

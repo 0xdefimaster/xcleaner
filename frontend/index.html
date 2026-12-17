@@ -74,7 +74,11 @@
         <label class="kind"><input type="radio" name="kind" value="posts"><b>Gönderilerim</b><small id="kPosts">yanıtlara dokunmaz</small></label>
         <label class="kind"><input type="radio" name="kind" value="all"><b>Hepsi</b><small id="kAll">yanıt + gönderi</small></label>
       </div>
-      <div class="hint">Repost'lara hiçbir seçenekte dokunulmaz.</div>
+      <label class="check" style="margin:8px 0 4px"><input type="checkbox" id="mentions" checked>
+        "@kullanıcı ..." ile başlayan tweet'leri yanıt say</label>
+      <div class="hint">X, bir tweet'e bağlı olmadan "@ad" ile başlayan tweet'leri gönderi sayar ama ekranda yanıt gibi
+        görünürler. İşaretliyse "Yanıtlarım" bunları da siler, "Gönderilerim" bunlara dokunmaz.
+        Repost'lara hiçbir seçenekte dokunulmaz.</div>
     </div>
     <div class="field">
       <label for="archivePath">X ARŞİVİ: tweets.js (önerilir: profilde görünmeyen eski tweet'leri de bulur)</label>
@@ -168,6 +172,7 @@
     const path = $('archivePath').value.trim();
     if (!path) return alert('Önce tweets.js dosyasının yolunu yaz.');
     const fd = new FormData(); fd.append('archive', path);
+    fd.append('mentions_as_replies', $('mentions').checked ? 'true' : 'false');
     $('stats').style.display = 'block'; $('stats').textContent = 'Okunuyor...';
     let resp;
     try { resp = await fetch('/archive-info', { method: 'POST', body: fd }); }
@@ -178,10 +183,13 @@
     $('kReplies').textContent = `${r.kalan} kaldı / ${r.toplam}`;
     $('kPosts').textContent = `${p.kalan} kaldı / ${p.toplam}`;
     $('kAll').textContent = `${r.kalan + p.kalan} kaldı / ${r.toplam + p.toplam}`;
-    $('stats').innerHTML = `Arşivde <b>${d.toplam}</b> tweet: <b>${r.toplam}</b> yanıt, <b>${p.toplam}</b> gönderi, <b>${d.repost}</b> repost.<br>` +
+    $('stats').innerHTML = `Arşivde <b>${d.toplam}</b> tweet: <b>${r.toplam}</b> yanıt, <b>${p.toplam}</b> gönderi, <b>${d.repost}</b> repost ` +
+      `(@ ile başlayan <b>${d['@']}</b> tweet ${$('mentions').checked ? 'yanıtlara' : 'gönderilere'} dahil).<br>` +
       `Yanıtlar: <b>${r.silindi}</b> silindi, <b>${r.yok}</b> zaten yoktu, <b>${r.kalan}</b> kaldı.<br>` +
       `Gönderiler: <b>${p.silindi}</b> silindi, <b>${p.yok}</b> zaten yoktu, <b>${p.kalan}</b> kaldı.`;
   };
+
+  $('mentions').onchange = () => { if ($('archivePath').value.trim()) $('infoBtn').click(); };
 
   $('startBtn').onclick = async () => {
     const dry = $('dry').checked;
@@ -199,6 +207,7 @@
     fd.append('max_delete', $('maxDel').value || '0');
     fd.append('dry_run', dry ? 'true' : 'false');
     fd.append('kind', kind);
+    fd.append('mentions_as_replies', $('mentions').checked ? 'true' : 'false');
     fd.append('window_max', $('winMax').value || '0');
     fd.append('window_min', $('winMin').value || '20');
     fd.append('retry_missing', $('retryMissing').checked ? 'true' : 'false');

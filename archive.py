@@ -77,10 +77,15 @@ def load_archive(path: str) -> list[dict]:
     return list(seen.values())
 
 
-def archive_targets(tweets: list[dict], only_replies: bool,
-                    only_posts: bool = False) -> tuple[list[str], dict]:
+def is_reply(t: dict, mentions_as_replies: bool = False) -> bool:
+    """X'e göre yanıt mı; mentions_as_replies ise '@ad ...' ile başlayan gönderiler de yanıt sayılır."""
+    return bool(t["reply_to"]) or (mentions_as_replies and bool(t.get("mention_start")))
+
+
+def archive_targets(tweets: list[dict], only_replies: bool, only_posts: bool = False,
+                    mentions_as_replies: bool = False) -> tuple[list[str], dict]:
     """Silinecek tweet ID'leri (en eskiden yeniye) ve özet sayılar."""
-    stats = {"toplam": len(tweets), "yanıt": 0, "repost": 0, "gönderi": 0}
+    stats = {"toplam": len(tweets), "yanıt": 0, "repost": 0, "gönderi": 0, "@": 0}
     ids = []
     for t in tweets:
         if t["retweet"]:
@@ -90,7 +95,9 @@ def archive_targets(tweets: list[dict], only_replies: bool,
             stats["yanıt"] += 1
         else:
             stats["gönderi"] += 1
-        if (only_replies and not t["reply_to"]) or (only_posts and t["reply_to"]):
+            stats["@"] += bool(t.get("mention_start"))
+        reply = is_reply(t, mentions_as_replies)
+        if (only_replies and not reply) or (only_posts and reply):
             continue
         ids.append(t["id"])
     ids.sort(key=int)                         # tweet ID'leri zamanla artar: en eski önce
@@ -120,7 +127,7 @@ def _record(path: str, ids, status: str) -> None:
             fh.write(f"{i} {status}\n")
 
 
-def archive_summary(path: str, progress_file: str = "") -> dict:
+def archive_summary(path: str, progress_file: str = "", mentions_as_replies: bool = True) -> dict:
     """Arayüz için yalnızca sayılar: türlere göre toplam ve kalan (metin/ID/kullanıcı adı yok)."""
     tweets = load_archive(path)
     prog = progress_file or default_progress_path(path)
@@ -133,14 +140,15 @@ def archive_summary(path: str, progress_file: str = "") -> dict:
                     state[parts[0]] = parts[1]
     except FileNotFoundError:
         state = {}
-    out = {"toplam": len(tweets), "repost": 0}
+    out = {"toplam": len(tweets), "repost": 0,
+           "@": sum(1 for t in tweets if not t["reply_to"] and not t["retweet"] and t.get("mention_start"))}
     for key in ("yanıt", "gönderi"):
         out[key] = {"toplam": 0, "silindi": 0, "yok": 0, "kalan": 0}
     for t in tweets:
         if t["retweet"]:
             out["repost"] += 1
             continue
-        b = out["yanıt" if t["reply_to"] else "gönderi"]
+        b = out["yanıt" if is_reply(t, mentions_as_replies) else "gönderi"]
         b["toplam"] += 1
         st = state.get(t["id"])
         if st in ("silindi", "yok"):

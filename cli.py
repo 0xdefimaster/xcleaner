@@ -54,6 +54,9 @@ def main() -> int:
                    help="Yalnızca yanıtlarını sil; normal gönderilere dokunma")
     p.add_argument("--only-posts", action="store_true",
                    help="Yalnızca normal gönderilerini sil; yanıtlara dokunma")
+    p.add_argument("--mentions-are-posts", action="store_true",
+                   help="'@ad ...' ile başlayan ama X'in yanıt saymadığı tweet'leri normal gönderi say "
+                        "(varsayılan: yanıt sayılır, çünkü ekranda yanıt gibi görünürler)")
     p.add_argument("--retry-missing", action="store_true",
                    help="Arşiv modu: daha önce 'bulunamadı' diye geçilen tweet'leri yeniden dene")
     p.add_argument("--archive", default="",
@@ -100,7 +103,8 @@ def main() -> int:
     cfg = Config(
         username=args.username, browser_path=args.browser, profile_dir=args.profile,
         attach=args.attach, dry_run=args.dry_run, only_replies=args.only_replies,
-        only_posts=args.only_posts, retry_missing=args.retry_missing, archive=args.archive, progress_file=args.progress, auth_token=token, max_delete=args.max_delete,
+        only_posts=args.only_posts, retry_missing=args.retry_missing,
+        mentions_as_replies=not args.mentions_are_posts, archive=args.archive, progress_file=args.progress, auth_token=token, max_delete=args.max_delete,
         min_delay=args.delay_min, max_delay=args.delay_max,
         window_max=window_max, window_min=window_min,
     )
