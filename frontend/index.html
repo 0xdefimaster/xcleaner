@@ -40,6 +40,8 @@
   .kind:has(input:checked) small { color:var(--accent); opacity:.8; }
   .row { display:flex; gap:8px; }
   .row input { flex:1; }
+  .row input[type=date] { background:var(--bg); border:1px solid var(--border); color:var(--text);
+         padding:10px 12px; font:inherit; font-size:12px; color-scheme:dark; min-width:0; }
   .rowtxt { font-size:11px; color:var(--muted); align-self:center; white-space:nowrap; }
   .btn2 { padding:0 14px; background:transparent; color:var(--accent); border:1px solid var(--accent); font:inherit; font-size:11px; cursor:pointer; white-space:nowrap; }
   .stats { font-size:11px; color:var(--muted); line-height:1.7; margin-top:8px; display:none; }
@@ -79,6 +81,17 @@
       <div class="hint">X, bir tweet'e bağlı olmadan "@ad" ile başlayan tweet'leri gönderi sayar ama ekranda yanıt gibi
         görünürler. İşaretliyse "Yanıtlarım" bunları da siler, "Gönderilerim" bunlara dokunmaz.
         Repost'lara hiçbir seçenekte dokunulmaz.</div>
+    </div>
+    <div class="field">
+      <label>TARİH ARALIĞI (opsiyonel, iki gün de dahil)</label>
+      <div class="row">
+        <input type="date" id="since" title="başlangıç">
+        <span class="rowtxt">–</span>
+        <input type="date" id="until" title="bitiş">
+        <button class="btn2" id="clearDates" type="button">Temizle</button>
+      </div>
+      <div class="hint" id="dateHint">Boş: tüm tarihler. Arşiv verirsen arşivdeki tarihe göre süzülür. Arşiv vermeden
+        tarih seçersen araç X aramasıyla bu aralığı ay ay tarar (arama her tweet'i göstermeyebilir).</div>
     </div>
     <div class="field">
       <label for="archivePath">X ARŞİVİ: tweets.js (önerilir: profilde görünmeyen eski tweet'leri de bulur)</label>
@@ -173,6 +186,7 @@
     if (!path) return alert('Önce tweets.js dosyasının yolunu yaz.');
     const fd = new FormData(); fd.append('archive', path);
     fd.append('mentions_as_replies', $('mentions').checked ? 'true' : 'false');
+    fd.append('since', $('since').value); fd.append('until', $('until').value);
     $('stats').style.display = 'block'; $('stats').textContent = 'Okunuyor...';
     let resp;
     try { resp = await fetch('/archive-info', { method: 'POST', body: fd }); }
@@ -183,13 +197,18 @@
     $('kReplies').textContent = `${r.kalan} kaldı / ${r.toplam}`;
     $('kPosts').textContent = `${p.kalan} kaldı / ${p.toplam}`;
     $('kAll').textContent = `${r.kalan + p.kalan} kaldı / ${r.toplam + p.toplam}`;
-    $('stats').innerHTML = `Arşivde <b>${d.toplam}</b> tweet: <b>${r.toplam}</b> yanıt, <b>${p.toplam}</b> gönderi, <b>${d.repost}</b> repost ` +
+    const span = ($('since').value || $('until').value) ? ` (${$('since').value || 'en baştan'} – ${$('until').value || 'bugün'})` : '';
+    $('stats').innerHTML = `Arşivde${span} <b>${d.toplam}</b> tweet: <b>${r.toplam}</b> yanıt, <b>${p.toplam}</b> gönderi, <b>${d.repost}</b> repost ` +
       `(@ ile başlayan <b>${d['@']}</b> tweet ${$('mentions').checked ? 'yanıtlara' : 'gönderilere'} dahil).<br>` +
       `Yanıtlar: <b>${r.silindi}</b> silindi, <b>${r.yok}</b> zaten yoktu, <b>${r.kalan}</b> kaldı.<br>` +
       `Gönderiler: <b>${p.silindi}</b> silindi, <b>${p.yok}</b> zaten yoktu, <b>${p.kalan}</b> kaldı.`;
   };
 
-  $('mentions').onchange = () => { if ($('archivePath').value.trim()) $('infoBtn').click(); };
+  const recount = () => { if ($('archivePath').value.trim()) $('infoBtn').click(); };
+  $('mentions').onchange = recount;
+  $('since').onchange = recount;
+  $('until').onchange = recount;
+  $('clearDates').onclick = () => { $('since').value = ''; $('until').value = ''; recount(); };
 
   $('startBtn').onclick = async () => {
     const dry = $('dry').checked;
@@ -197,7 +216,11 @@
     const user = $('uname').value.trim();
     if (!user) return alert('Kullanıcı adı ya da profil linki gerekli.');
     const shown = (user.match(/(?:x|twitter)\.com\/([^\/?#\s]+)/i) || [0, user.replace(/^@/, '')])[1];
-    if (!dry && !confirm('@' + shown + ' hesabındaki ' + KIND_WORD[kind] + ' kalıcı olarak silinecek. Devam edilsin mi?')) return;
+    const s = $('since').value, u = $('until').value;
+    if (s && u && s > u) return alert('Başlangıç tarihi bitiş tarihinden sonra olamaz.');
+    if (!$('archivePath').value.trim() && u && !s) return alert('Arşiv vermeden tarih seçeceksen başlangıç tarihi de gerekli.');
+    const span = (s || u) ? ` (${s || 'en baştan'} – ${u || 'bugün'} arası)` : '';
+    if (!dry && !confirm('@' + shown + ' hesabındaki ' + KIND_WORD[kind] + span + ' kalıcı olarak silinecek. Devam edilsin mi?')) return;
 
     const fd = new FormData();
     fd.append('username', user);
@@ -207,6 +230,8 @@
     fd.append('max_delete', $('maxDel').value || '0');
     fd.append('dry_run', dry ? 'true' : 'false');
     fd.append('kind', kind);
+    fd.append('since', $('since').value);
+    fd.append('until', $('until').value);
     fd.append('mentions_as_replies', $('mentions').checked ? 'true' : 'false');
     fd.append('window_max', $('winMax').value || '0');
     fd.append('window_min', $('winMin').value || '20');

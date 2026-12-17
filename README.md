@@ -172,6 +172,19 @@ python cli.py kullanici_adi --archive "C:\Users\ben\twitter-arsiv" --only-replie
 python cli.py kullanici_adi --archive "C:\Users\ben\twitter-arsiv" --only-replies
 ```
 
+### Tarih aralığı ve arama modu (arşivsiz)
+
+`--since` / `--until` (arayüzde "TARİH ARALIĞI") ile yalnızca belirli tarihler arasındaki tweet'ler silinir; iki gün de dahildir.
+
+- **Arşivle birlikte:** Arşivdeki tarihe (UTC) göre süzülür. Tarihi okunamayan tweet aralık dışında sayılır.
+- **Arşiv olmadan (arama modu):** Araç aralığı aylara böler ve her ay için X aramasını açar (`from:kullanici since:… until:…`, "Son" sekmesi). Bulduklarını sırayla siler, sonra bir sonraki aya geçer. "Yalnızca gönderiler"de `-filter:replies` eklenir. Yanıt mı gönderi mi kararını yine X'in verisi verir. Başlangıç tarihi gerekli; bitiş boşsa bugün.
+- **Sınırları:** X araması her tweet'i göstermeyebilir ve kendi hız sınırı var. Sonucu yüklenmeyen aylar sonda listelenir; o tarihlerle yeniden çalıştırabilirsin. Eksiksiz temizlik için arşiv modu daha güvenilir.
+
+```bash
+python cli.py kullanici_adi --only-posts --since 2022-01-01 --until 2022-12-31 --dry-run
+python cli.py kullanici_adi --archive "C:\Users\ben\tweets.js" --only-replies --since 2024-01-01
+```
+
 ### Arşiv modu (binlerce tweet için)
 
 Profil sayfası kaydırılarak çok eski tweet'lere genelde ulaşılamaz; X akışı bir noktadan sonra yüklemeyi bırakır. Arşiv modunda liste X'ten indirdiğin arşivden alınır ve araç her tweet'in kendi sayfasına (`x.com/<kullanıcı>/status/<id>`) tek tek gider.
@@ -206,6 +219,7 @@ Yalnızca sayıları yazar (yanıt / kendi thread'ine yanıt / normal gönderi /
 | `--only-posts` | Yalnızca normal gönderileri sil, yanıtlara dokunma | kapalı |
 | `--rate N/DK` | Herhangi bir DK dakikada en fazla N silme; dolunca bekler (`0` = kapalı) | `50/20` |
 | `--mentions-are-posts` | "@ad ..." ile başlayan ama X'in yanıt saymadığı tweet'leri normal gönderi say. Varsayılanda bunlar yanıt sayılır: "yanıtlar" bunları da siler, "gönderiler" atlar (arayüzde kutucuk) | kapalı |
+| `--since TARİH` / `--until TARİH` | Yalnızca bu tarihler arası (YYYY-AA-GG, dahil). Arşivsiz: X aramasıyla ay ay tarar | – |
 | `--retry-missing` | Arşiv modunda daha önce "bulunamadı" diye geçilenleri yeniden dene | kapalı |
 | `--archive YOL` | Listeyi X arşivinden al (bkz. [Arşiv modu](#arşiv-modu-binlerce-tweet-için)) | – |
 | `--progress DOSYA` | Arşiv modunda ilerleme dosyası | arşivin yanında `xcleaner_ilerleme.txt` |
@@ -359,6 +373,7 @@ python cli.py your_username --archive path/to/archive --only-replies --dry-run -
 | `--progress FILE` | Progress file for `--archive` | next to the archive |
 | `--only-posts` | Delete only your normal posts, leave replies alone (the web UI has a Replies / Posts / All choice) | off |
 | `--rate N/MIN` | At most N deletes in any MIN minutes, then wait (`0` = off). 50/20 is a user observation, not an official X number | `50/20` |
+| `--since DATE` / `--until DATE` | Only tweets between these dates (YYYY-MM-DD, inclusive). Without `--archive`, searches X month by month (search may miss some tweets) | – |
 | `--retry-missing` | Archive mode: retry tweets earlier recorded as not found | off |
 | `--only-replies` | Delete only your replies, leave normal posts alone. Uses the `in_reply_to_status_id_str` field in the data X loads for the timeline; anything not confirmed as a reply is left untouched. Self-replies in your own threads count as replies. Dry-run first. | off |
 | `--max N` | Delete at most N posts (0 = unlimited) | `0` |

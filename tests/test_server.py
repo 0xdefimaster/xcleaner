@@ -80,3 +80,23 @@ def test_archive_info_returns_counts(tmp_path):
     assert client.post("/archive-info", data={"archive": str(tmp_path / "yok.js")}).status_code == 400
     assert client.post("/archive-info", data={"archive": str(f)},
                        headers={"Origin": "https://evil.example"}).status_code == 403
+
+
+def test_start_dates_and_archive_info_range(tmp_path):
+    server.jobs.clear()
+    r = client.post("/start", data={"username": "abc", "browser_path": sys.executable, "dry_run": "true",
+                                    "kind": "posts", "since": "2022-01-01", "until": "2022-06-30"})
+    assert r.status_code == 200
+    cfg = server.jobs[r.json()["job_id"]].cfg
+    assert cfg.search_mode and cfg.since == "2022-01-01"
+    server.jobs.clear()
+    r = client.post("/start", data={"username": "abc", "browser_path": sys.executable,
+                                    "since": "2023-01-01", "until": "2022-01-01"})
+    assert r.status_code == 400
+    f = tmp_path / "tweets.js"
+    f.write_text('window.YTD.tweets.part0 = [{"tweet": {"id_str": "1", "full_text": "MOCK", '
+                 '"created_at": "Mon Jan 10 10:00:00 +0000 2022"}}, {"tweet": {"id_str": "2", "full_text": "MOCK", '
+                 '"created_at": "Mon Jan 10 10:00:00 +0000 2023"}}]')
+    d = client.post("/archive-info", data={"archive": str(f), "since": "2022-01-01", "until": "2022-12-31"}).json()
+    assert d["toplam"] == 1
+    assert client.post("/archive-info", data={"archive": str(f), "since": "bozuk"}).status_code == 400

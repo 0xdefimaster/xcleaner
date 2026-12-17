@@ -19,7 +19,7 @@ import uvicorn
 from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import FileResponse
 
-from archive import archive_summary, find_archive_files
+from archive import archive_summary, find_archive_files, parse_day
 from cleaner import Config, run
 
 INDEX = Path(__file__).parent / "frontend" / "index.html"
@@ -61,6 +61,8 @@ async def start(
     kind: str = Form(""),
     retry_missing: bool = Form(False),
     mentions_as_replies: bool = Form(True),
+    since: str = Form(""),
+    until: str = Form(""),
     archive: str = Form(""),
     auth_token: str = Form(""),
     max_delete: int = Form(0),
@@ -79,7 +81,7 @@ async def start(
     cfg = Config(
         username=username, browser_path=browser_path, profile_dir=profile_dir or "browser_profile",
         attach=attach.strip(), dry_run=dry_run, only_replies=only_replies, only_posts=kind == "posts",
-        retry_missing=retry_missing, mentions_as_replies=mentions_as_replies, archive=archive.strip(), auth_token=auth_token, max_delete=max_delete,
+        retry_missing=retry_missing, mentions_as_replies=mentions_as_replies, since=since, until=until, archive=archive.strip(), auth_token=auth_token, max_delete=max_delete,
         window_max=window_max, window_min=window_min,
     )
     try:
@@ -94,7 +96,8 @@ async def start(
 
 
 @app.post("/archive-info")
-async def archive_info(request: Request, archive: str = Form(...), mentions_as_replies: bool = Form(True)):
+async def archive_info(request: Request, archive: str = Form(...), mentions_as_replies: bool = Form(True),
+                       since: str = Form(""), until: str = Form("")):
     """Arşivdeki yanıt/gönderi sayıları ve kalanlar. Yalnızca sayı döner (metin, ID yok)."""
     if not origin_ok(request.headers.get("origin")):
         raise HTTPException(403, "İzin verilmeyen kaynak.")
@@ -102,8 +105,9 @@ async def archive_info(request: Request, archive: str = Form(...), mentions_as_r
     if not archive.strip() or not find_archive_files(path):
         raise HTTPException(400, "Bu konumda tweets.js bulunamadı. Dosyanın kendisini ya da açılmış arşiv klasörünü ver.")
     try:
+        a, b = parse_day(since), parse_day(until)
         return await asyncio.get_running_loop().run_in_executor(
-            None, lambda: archive_summary(path, "", mentions_as_replies))
+            None, lambda: archive_summary(path, "", mentions_as_replies, a, b))
     except (OSError, ValueError) as exc:
         raise HTTPException(400, f"Arşiv okunamadı: {exc}")
 

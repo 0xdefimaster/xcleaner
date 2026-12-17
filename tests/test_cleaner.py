@@ -326,7 +326,7 @@ def test_parse_archive_js_rejects_other_files(text):
 def test_archive_targets_only_replies_oldest_first():
     ids, stats = cleaner.archive_targets(cleaner.parse_archive_js(_archive_text(MOCK_ARCHIVE)), True)
     assert ids == ["99", "120", "1000"]          # sayısal sıra (metin sırası değil), repost yok
-    assert stats == {"toplam": 5, "yanıt": 3, "repost": 1, "gönderi": 1, "@": 0}
+    assert stats == {"toplam": 5, "yanıt": 3, "repost": 1, "gönderi": 1, "@": 0, "tarih dışı": 0}
 
 
 def test_archive_targets_all_skips_reposts():
@@ -885,3 +885,83 @@ def test_archive_summary_mentions(tmp_path):
     assert d["@"] == 1 and d["yanıt"]["toplam"] == 2 and d["gönderi"]["toplam"] == 1
     d = archive_summary(str(f), mentions_as_replies=False)
     assert d["yanıt"]["toplam"] == 1 and d["gönderi"]["toplam"] == 2
+
+
+# --- tarih aralığı ve arama modu (MOCK) -------------------------------------------
+from datetime import date as _date  # noqa: E402
+
+
+def test_month_windows_clips_to_range():
+    w = cleaner.month_windows(_date(2022, 1, 15), _date(2022, 3, 10))
+    assert w == [(_date(2022, 1, 15), _date(2022, 2, 1)), (_date(2022, 2, 1), _date(2022, 3, 1)),
+                 (_date(2022, 3, 1), _date(2022, 3, 11))]       # until: hariç, son gün dahil
+    assert cleaner.month_windows(_date(2022, 12, 1), _date(2022, 12, 31)) == [(_date(2022, 12, 1), _date(2023, 1, 1))]
+
+
+def test_search_query_by_kind():
+    a, b = _date(2022, 1, 1), _date(2022, 2, 1)
+    q = lambda **k: cleaner.search_query(Config(username="ad", **k), a, b)
+    assert q(only_posts=True) == "from:ad -filter:replies since:2022-01-01 until:2022-02-01"
+    assert q(only_replies=True, mentions_as_replies=False) == "from:ad filter:replies since:2022-01-01 until:2022-02-01"
+    assert q(only_replies=True) == "from:ad since:2022-01-01 until:2022-02-01"    # @ ile başlayanlar için süzgeç yok
+    assert "f=live" in cleaner.search_url(q()) and "from%3Aad" in cleaner.search_url(q())
+
+
+def test_config_dates(tmp_path):
+    import sys as _sys
+    c = Config(username="ad", browser_path=_sys.executable, since="2022-01-01")
+    c.validate()
+    assert c.search_mode and c.until == _date.today().isoformat()
+    for bad in (dict(since="2022-13-01"), dict(since="2023-01-01", until="2022-01-01"), dict(until="2022-01-01")):
+        with pytest.raises(ValueError):
+            Config(username="ad", browser_path=_sys.executable, **bad).validate()
+
+
+def test_archive_targets_date_range():
+    tw = cleaner.parse_archive_js(_archive_text([
+        {"tweet": {"id_str": "1", "full_text": "MOCK", "created_at": "Mon Jan 10 10:00:00 +0000 2022"}},
+        {"tweet": {"id_str": "2", "full_text": "MOCK", "created_at": "Tue Mar 01 10:00:00 +0000 2022"}},
+        {"tweet": {"id_str": "3", "full_text": "MOCK"}},                       # tarihsiz
+    ]))
+    ids, st = cleaner.archive_targets(tw, False, True, since=_date(2022, 1, 1), until=_date(2022, 1, 31))
+    assert ids == ["1"] and st["tarih dışı"] == 2
+    assert cleaner.archive_targets(tw, False, True)[0] == ["1", "2", "3"]   # aralık yoksa hepsi
+
+
+def test_run_search_walks_months(monkeypatch):
+    opened, feeds = [], []
+
+    class D:
+        def get(self, url):
+            opened.append(url)
+
+        def refresh(self):
+            opened.append("refresh")
+
+        def execute_script(self, *a):
+            return None
+
+        def execute_cdp_cmd(self, *a):
+            return None
+    states = {"2022-01": "posts", "2022-02": "empty", "2022-03": "timeout"}
+
+    def wait_search(d, stop, timeout=15.0):
+        from urllib.parse import unquote
+        m = unquote([u for u in opened if u != "refresh"][-1]).split("since:")[1][:7]
+        return states[m]
+
+    def feed(d, cfg, known, log, on_count, stop, result, pacer, reload):
+        feeds.append(1)
+        result["deleted"] += 2
+        return "end"
+    monkeypatch.setattr(cleaner, "_wait_search", wait_search)
+    monkeypatch.setattr(cleaner, "_run_feed", feed)
+    logs = []
+    cfg = Config(username="ad", only_posts=True, since="2022-01-01", until="2022-03-31")
+    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "not_post": 0, "unknown": 0,
+              "not_found": 0, "skipped": 0}
+    cleaner._run_search(D(), cfg, {}, lambda m, s="info": logs.append(m), lambda n: None, _threading.Event(), result)
+    assert len(feeds) == 1 and result["deleted"] == 2 and result["reason"] == "finished"
+    assert opened.count("refresh") == 1                      # yüklenmeyen ay bir kez yenilendi
+    assert any("2022-02: tweet yok" in m for m in logs)
+    assert any("Sonucu yüklenmeyen aylar: 2022-03" in m for m in logs)

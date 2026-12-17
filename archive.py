@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date, datetime
 from pathlib import Path
+from typing import Optional
 
 # ---------------------------------------------------------------- X arşivi
 # X'in "verilerinin arşivi" içindeki data/tweets.js (eski arşivlerde tweet.js;
@@ -77,15 +79,46 @@ def load_archive(path: str) -> list[dict]:
     return list(seen.values())
 
 
+def parse_day(text: str) -> Optional[date]:
+    """'2022-03-15' -> date; boş -> None. Geçersizse ValueError."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise ValueError(f"Tarih YYYY-AA-GG biçiminde olmalı (örn. 2022-03-15): {text!r}") from None
+
+
+def tweet_day(t: dict) -> Optional[date]:
+    """Arşivdeki created_at ('Wed Oct 10 20:19:24 +0000 2018') -> UTC günü; okunamazsa None."""
+    try:
+        return datetime.strptime(t.get("created_at") or "", "%a %b %d %H:%M:%S %z %Y").date()
+    except ValueError:
+        return None
+
+
+def in_range(t: dict, since: Optional[date] = None, until: Optional[date] = None) -> bool:
+    """Tarih aralığında mı (iki uç dahil). Aralık verilmemişse hep True; verilmişse
+    tarihi okunamayan tweet aralık dışı sayılır (emin olmadan silinmez)."""
+    if since is None and until is None:
+        return True
+    d = tweet_day(t)
+    if d is None:
+        return False
+    return (since is None or d >= since) and (until is None or d <= until)
+
+
 def is_reply(t: dict, mentions_as_replies: bool = False) -> bool:
     """X'e göre yanıt mı; mentions_as_replies ise '@ad ...' ile başlayan gönderiler de yanıt sayılır."""
     return bool(t["reply_to"]) or (mentions_as_replies and bool(t.get("mention_start")))
 
 
 def archive_targets(tweets: list[dict], only_replies: bool, only_posts: bool = False,
-                    mentions_as_replies: bool = False) -> tuple[list[str], dict]:
+                    mentions_as_replies: bool = False, since: Optional[date] = None,
+                    until: Optional[date] = None) -> tuple[list[str], dict]:
     """Silinecek tweet ID'leri (en eskiden yeniye) ve özet sayılar."""
-    stats = {"toplam": len(tweets), "yanıt": 0, "repost": 0, "gönderi": 0, "@": 0}
+    stats = {"toplam": len(tweets), "yanıt": 0, "repost": 0, "gönderi": 0, "@": 0, "tarih dışı": 0}
     ids = []
     for t in tweets:
         if t["retweet"]:
@@ -98,6 +131,9 @@ def archive_targets(tweets: list[dict], only_replies: bool, only_posts: bool = F
             stats["@"] += bool(t.get("mention_start"))
         reply = is_reply(t, mentions_as_replies)
         if (only_replies and not reply) or (only_posts and reply):
+            continue
+        if not in_range(t, since, until):
+            stats["tarih dışı"] += 1
             continue
         ids.append(t["id"])
     ids.sort(key=int)                         # tweet ID'leri zamanla artar: en eski önce
@@ -127,9 +163,10 @@ def _record(path: str, ids, status: str) -> None:
             fh.write(f"{i} {status}\n")
 
 
-def archive_summary(path: str, progress_file: str = "", mentions_as_replies: bool = True) -> dict:
+def archive_summary(path: str, progress_file: str = "", mentions_as_replies: bool = True,
+                    since: Optional[date] = None, until: Optional[date] = None) -> dict:
     """Arayüz için yalnızca sayılar: türlere göre toplam ve kalan (metin/ID/kullanıcı adı yok)."""
-    tweets = load_archive(path)
+    tweets = [t for t in load_archive(path) if in_range(t, since, until)]
     prog = progress_file or default_progress_path(path)
     try:
         with open(prog, encoding="utf-8") as fh:

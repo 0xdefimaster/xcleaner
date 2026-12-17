@@ -17,7 +17,8 @@ import subprocess
 import sys
 import threading
 from collections import deque
-from urllib.parse import urlparse
+from datetime import date, timedelta
+from urllib.parse import quote, urlparse
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,7 +30,9 @@ from archive import (  # noqa: F401  (testler ve geriye uyumluluk için cleaner.
     PROGRESS_NAME,
     _record,
     archive_targets,
+    in_range,
     is_reply,
+    parse_day,
     default_progress_path,
     find_archive_files,
     load_archive,
@@ -410,6 +413,10 @@ class Config:
     # görünür. True: bunlar yanıt sayılır (yanıtlarla silinir, "yalnızca gönderiler"de atlanır).
     mentions_as_replies: bool = True
     archive: str = ""               # X arşivi (tweets.js ya da klasör): listeyi arşivden al
+    # Tarih aralığı (YYYY-AA-GG, iki uç dahil). Arşivle: arşivdeki tarihe göre süzer.
+    # Arşivsiz: X araması ay ay bu aralıkta tweet'leri bulur (arama modu).
+    since: str = ""
+    until: str = ""
     progress_file: str = ""         # arşiv modunda işlenenlerin kaydı (boşsa arşivin yanında)
     retry_missing: bool = False     # arşiv modu: daha önce "bulunamadı" diye geçilenleri yeniden dene
     # Giriş ekranı çalışmazsa: normal tarayıcıdaki X oturum çerezi. Yalnızca bellekte
@@ -428,6 +435,19 @@ class Config:
     def kind(self) -> str:
         """Silinecek tür: 'replies' | 'posts' | 'all'."""
         return "replies" if self.only_replies else ("posts" if self.only_posts else "all")
+
+    @property
+    def search_mode(self) -> bool:
+        """Arşiv yok ama tarih aralığı var: X aramasıyla ay ay ilerle."""
+        return bool(not self.archive and (self.since or self.until))
+
+    @property
+    def since_day(self) -> Optional[date]:
+        return parse_day(self.since)
+
+    @property
+    def until_day(self) -> Optional[date]:
+        return parse_day(self.until)
 
     @property
     def profile_url(self) -> str:
@@ -467,6 +487,17 @@ class Config:
         if self.auth_token and not AUTH_TOKEN_RE.match(self.auth_token):
             raise ValueError("auth_token geçersiz görünüyor: yalnızca harf ve rakamlardan oluşan değeri "
                              "(Value sütunu) kopyala, başına/sonuna bir şey ekleme.")
+        self.since, self.until = (self.since or "").strip(), (self.until or "").strip()
+        since, until = parse_day(self.since), parse_day(self.until)
+        if since and until and since > until:
+            raise ValueError("Başlangıç tarihi bitiş tarihinden sonra olamaz.")
+        if self.search_mode:
+            if not since:
+                raise ValueError("Arşivsiz tarih aralığında başlangıç tarihi gerekli (örn. 2022-01-01).")
+            if since > date.today() + timedelta(days=1):
+                raise ValueError("Başlangıç tarihi gelecekte olamaz.")
+            if not until:
+                self.until = date.today().isoformat()
         if self.only_replies and self.only_posts:
             raise ValueError("'Yalnızca yanıtlar' ve 'yalnızca gönderiler' birlikte seçilemez (ikisi de silinsin "
                              "istiyorsan hiçbirini seçme).")
@@ -1206,6 +1237,194 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
         progress(len(todo), len(todo))
 
 
+def _run_feed(driver, cfg: Config, known: dict, log: LogFn, on_count: CountFn,
+              stop: threading.Event, result: dict, pacer: "_Pacer",
+              reload: Callable[[], object]) -> str:
+    """Açık sayfadaki akışı (profil sekmesi ya da arama sonucu) yukarıdan aşağı işler.
+    'end': akışta işlenecek gönderi kalmadı; 'halt': durdu (neden result['reason']'da
+    ya da kullanıcı durdurdu)."""
+    stagnant = refreshes = errors = limits = 0
+    while not stop.is_set():
+        done = result["would_delete"] if cfg.dry_run else result["deleted"]
+        if cfg.max_delete and done >= cfg.max_delete:
+            result["reason"] = "max_reached"
+            log(f"Üst sınıra ulaşıldı ({cfg.max_delete}).", "info")
+            return "halt"
+
+        art = _next_article(driver)
+        if art is None:
+            stagnant = 0 if _scroll(driver, stop) else stagnant + 1
+            if stagnant >= cfg.stagnant_limit:
+                if cfg.dry_run or refreshes >= 2:
+                    return "end"
+                refreshes += 1
+                log(f"Akışın sonu göründü, kalan var mı diye sayfa yenileniyor ({refreshes}/2)...", "info")
+                driver.refresh()
+                reload()
+                stagnant = 0
+            continue
+
+        if not _pace(pacer, cfg, log, stop)[0]:
+            return "halt"
+        try:
+            outcome = _handle_article(driver, art, cfg, stop, known)
+            errors = 0
+        except StaleElementReferenceException:
+            continue
+        except (NoSuchWindowException, InvalidSessionIdException):
+            result["reason"] = "browser_closed"
+            log("Tarayıcı kapatıldı, işlem durduruldu.", "error")
+            return "halt"
+        except WebDriverException as exc:
+            errors += 1
+            log(f"Bir gönderi atlandı: {type(exc).__name__}", "error")
+            _close_menu(driver)
+            _mark_skip(driver, art)
+            if errors >= 5:
+                result["reason"] = "too_many_errors"
+                log("Üst üste 5 hata: X arayüzü değişmiş olabilir. Durduruluyor.", "error")
+                return "halt"
+            continue
+
+        if outcome == "deleted":
+            result["deleted"] += 1
+            pacer.note()
+            stagnant = refreshes = limits = 0
+            on_count(result["deleted"])
+            log(f"Silindi. Toplam: {result['deleted']}", "success")
+            stop.wait(random.uniform(cfg.min_delay, cfg.max_delay))
+        elif outcome == "dry":
+            result["would_delete"] += 1
+            on_count(result["would_delete"])
+            log(f"[deneme] Silinebilir {cfg.kind_word} #{result['would_delete']}", "success")
+        elif outcome == "unsure":
+            log("Silme onaylandı ama gönderi yerinde kaldı; atlanıyor.", "error")
+        elif outcome == "limited":
+            limits += 1
+            if limits > len(LIMIT_WAITS_MIN):
+                result["reason"] = "rate_limited"
+                log("X uzun süredir silmeye izin vermiyor. Durduruldu; birkaç saat sonra tekrar başlat.", "error")
+                return "halt"
+            wait = LIMIT_WAITS_MIN[limits - 1]
+            log(f"X silmeyi reddetti (geçici silme sınırı). {wait} dk bekleniyor, sonra devam edilecek.", "error")
+            if not _wait_limit(wait, log, stop):
+                return "halt"
+            driver.refresh()
+            reload()
+        elif outcome in ("not_reply", "not_post", "unknown"):
+            result[outcome] += 1
+        else:
+            result["skipped"] += 1
+    return "halt"
+
+
+# --- Arama modu: arşivsiz, tarih aralığında ay ay X araması -----------------------
+
+_NO_RESULTS_WORDS = ("sonuç yok", "no results")
+_MAIN_TEXT_JS = "const m = document.querySelector('main') || document.body; return (m.innerText || '').slice(0, 4000);"
+
+
+def month_windows(since: date, until: date) -> list:
+    """[since, until] aralığını aylara böler: [(başlangıç, bitiş_hariç), ...] (eskiden yeniye)."""
+    out, start = [], since
+    while start <= until:
+        nxt = (start.replace(day=1) + timedelta(days=32)).replace(day=1)
+        out.append((start, min(nxt, until + timedelta(days=1))))
+        start = nxt
+    return out
+
+
+def search_query(cfg: Config, start: date, end_excl: date) -> str:
+    """X gelişmiş arama sorgusu. until: hariçtir. Tür süzgeci yalnızca aday listesini
+    daraltır; asıl karar yine X'in verisiyle (_handle_article) verilir."""
+    parts = [f"from:{cfg.username}"]
+    if cfg.only_posts:
+        parts.append("-filter:replies")
+    elif cfg.only_replies and not cfg.mentions_as_replies:
+        parts.append("filter:replies")   # @ ile başlayan gönderiler de istenirse süzgeç yok
+    parts += [f"since:{start.isoformat()}", f"until:{end_excl.isoformat()}"]
+    return " ".join(parts)
+
+
+def search_url(query: str) -> str:
+    return f"https://x.com/search?q={quote(query)}&src=typed_query&f=live"   # f=live: "Son" sekmesi
+
+
+def _wait_search(driver, stop: threading.Event, timeout: float = 15.0) -> str:
+    """Arama sonucunu bekler: 'posts' (gönderi var), 'empty' (X 'sonuç yok' dedi),
+    'timeout' (ikisi de görünmedi: yavaş yükleme ya da X sınırı olabilir)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline and not stop.is_set():
+        if _count_articles(driver):
+            return "posts"
+        try:
+            text = (driver.execute_script(_MAIN_TEXT_JS) or "").casefold()
+        except WebDriverException:
+            text = ""
+        if any(w in text for w in _NO_RESULTS_WORDS):
+            return "empty"
+        stop.wait(0.7)
+    return "timeout"
+
+
+def _run_search(driver, cfg: Config, known: dict, log: LogFn, on_count: CountFn,
+                stop: threading.Event, result: dict,
+                on_progress: Optional[Callable[[int, int], None]] = None) -> None:
+    """Arşivsiz: seçilen tarih aralığını aylara bölüp her ayın X aramasındaki
+    tweet'lerini siler."""
+    windows = month_windows(cfg.since_day, cfg.until_day)
+    progress = on_progress or (lambda done, total: None)
+    log(f"Arama modu: {cfg.since} – {cfg.until} (iki gün de dahil), {len(windows)} ay, eskiden yeniye. "
+        f"Ör. sorgu: {search_query(cfg, *windows[0])}", "info")
+    log("Not: X araması her tweet'i göstermeyebilir; eksiksiz liste için arşiv modu daha güvenilir.", "info")
+    pacer = _Pacer(cfg)
+    empty: list = []
+    for i, (a, b) in enumerate(windows):
+        if stop.is_set():
+            break
+        progress(i, len(windows))
+        last = b - timedelta(days=1)
+        label = a.strftime("%Y-%m") if a.day == 1 and b.day == 1 else f"{a.isoformat()} – {last.isoformat()}"
+        tag = f"[{i + 1}/{len(windows)}] {label}"
+        log(f"{tag}: aranıyor...", "info")
+        before = {k: result[k] for k in ("deleted", "would_delete", "skipped", "not_reply", "not_post", "unknown")}
+        try:
+            driver.get(search_url(search_query(cfg, a, b)))
+            _bring_to_front(driver)
+            state = _wait_search(driver, stop)
+            if state == "timeout" and not stop.is_set():
+                driver.refresh()          # yavaş yüklendiyse bir kez daha
+                state = _wait_search(driver, stop)
+        except (NoSuchWindowException, InvalidSessionIdException):
+            result["reason"] = "browser_closed"
+            log("Tarayıcı kapatıldı, işlem durduruldu.", "error")
+            break
+        if stop.is_set():
+            break
+        if state != "posts":
+            if state == "timeout":
+                empty.append(label)
+                toast = _limit_toast(driver)
+                log(f"{tag}: arama sonucu yüklenmedi{f' (X: {toast})' if toast else ''}; bu ay atlandı.", "error")
+            else:
+                log(f"{tag}: tweet yok.", "info")
+            continue
+        outcome = _run_feed(driver, cfg, known, log, on_count, stop, result, pacer,
+                            lambda: _wait_search(driver, stop))
+        got = (result["would_delete"] - before["would_delete"]) if cfg.dry_run else (result["deleted"] - before["deleted"])
+        left = sum(result[k] - before[k] for k in ("skipped", "not_reply", "not_post", "unknown"))
+        log(f"{tag}: {got} {'silinebilir' if cfg.dry_run else 'silindi'}"
+            + (f", {left} tanesine dokunulmadı" if left else "") + ".", "success" if got else "info")
+        if outcome == "halt":
+            break
+    else:
+        progress(len(windows), len(windows))
+        if not result["reason"]:
+            result["reason"] = "finished"
+    if empty:
+        log(f"Sonucu yüklenmeyen aylar: {', '.join(empty)}. Bunları sonra aynı tarihlerle yeniden çalıştırabilirsin.", "info")
+
+
 def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
         stop: Optional[threading.Event] = None,
         on_progress: Optional[Callable[[int, int], None]] = None) -> dict:
@@ -1229,10 +1448,14 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
             log(f"Arşiv okunamadı: {exc}", "error")
             return result
         known = {t["id"]: is_reply(t, cfg.mentions_as_replies) for t in tweets}   # arşiv: X'in kendi kaydı
-        targets, stats = archive_targets(tweets, cfg.only_replies, cfg.only_posts, cfg.mentions_as_replies)
+        targets, stats = archive_targets(tweets, cfg.only_replies, cfg.only_posts, cfg.mentions_as_replies,
+                                         cfg.since_day, cfg.until_day)
         log(f"Arşiv okundu: {stats['toplam']} tweet = {stats['yanıt']} yanıt, {stats['gönderi']} normal gönderi, "
             f"{stats['repost']} repost (repost'lara dokunulmaz). Hedef: {len(targets)} "
             f"{cfg.kind_word}.", "info")
+        if cfg.since or cfg.until:
+            log(f"Tarih aralığı: {cfg.since or 'en baştan'} – {cfg.until or 'bugüne'} (iki gün de dahil). "
+                f"Aralık dışında kalan {stats['tarih dışı']} {cfg.kind_word} atlanıyor.", "info")
         if stats["@"] and cfg.kind != "all":
             if cfg.mentions_as_replies:
                 what = "yanıtlarla birlikte silinecek" if cfg.only_replies else "atlanacak"
@@ -1297,80 +1520,13 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
 
         if cfg.archive:
             _run_archive(driver, cfg, targets, known, log, on_count, stop, result, on_progress)
+        elif cfg.search_mode:
+            _run_search(driver, cfg, known, log, on_count, stop, result, on_progress)
         else:
-            stagnant = refreshes = errors = limits = 0
-            pacer = _Pacer(cfg)
-            while not stop.is_set():
-                done = result["would_delete"] if cfg.dry_run else result["deleted"]
-                if cfg.max_delete and done >= cfg.max_delete:
-                    result["reason"] = "max_reached"
-                    log(f"Üst sınıra ulaşıldı ({cfg.max_delete}).", "info")
-                    break
-
-                art = _next_article(driver)
-                if art is None:
-                    stagnant = 0 if _scroll(driver, stop) else stagnant + 1
-                    if stagnant >= cfg.stagnant_limit:
-                        if cfg.dry_run or refreshes >= 2:
-                            result["reason"] = "finished"
-                            log("Akışın sonuna ulaşıldı.", "info")
-                            break
-                        refreshes += 1
-                        log(f"Akışın sonu göründü, kalan var mı diye sayfa yenileniyor ({refreshes}/2)...", "info")
-                        driver.refresh()
-                        _wait_for_timeline(driver, cfg, url, log, stop, timeout=60)
-                        stagnant = 0
-                    continue
-
-                if not _pace(pacer, cfg, log, stop)[0]:
-                    break
-                try:
-                    outcome = _handle_article(driver, art, cfg, stop, known)
-                    errors = 0
-                except StaleElementReferenceException:
-                    continue
-                except (NoSuchWindowException, InvalidSessionIdException):
-                    result["reason"] = "browser_closed"
-                    log("Tarayıcı kapatıldı, işlem durduruldu.", "error")
-                    break
-                except WebDriverException as exc:
-                    errors += 1
-                    log(f"Bir gönderi atlandı: {type(exc).__name__}", "error")
-                    _close_menu(driver)
-                    _mark_skip(driver, art)
-                    if errors >= 5:
-                        result["reason"] = "too_many_errors"
-                        log("Üst üste 5 hata: X arayüzü değişmiş olabilir. Durduruluyor.", "error")
-                        break
-                    continue
-
-                if outcome == "deleted":
-                    result["deleted"] += 1
-                    pacer.note()
-                    stagnant = refreshes = limits = 0
-                    on_count(result["deleted"])
-                    log(f"Silindi. Toplam: {result['deleted']}", "success")
-                    stop.wait(random.uniform(cfg.min_delay, cfg.max_delay))
-                elif outcome == "dry":
-                    result["would_delete"] += 1
-                    on_count(result["would_delete"])
-                    log(f"[deneme] Silinebilir {cfg.kind_word} #{result['would_delete']}", "success")
-                elif outcome == "unsure":
-                    log("Silme onaylandı ama gönderi yerinde kaldı; atlanıyor.", "error")
-                elif outcome == "limited":
-                    limits += 1
-                    if limits > len(LIMIT_WAITS_MIN):
-                        result["reason"] = "rate_limited"
-                        log("X uzun süredir silmeye izin vermiyor. Durduruldu; birkaç saat sonra tekrar başlat.", "error")
-                        break
-                    wait = LIMIT_WAITS_MIN[limits - 1]
-                    log(f"X silmeyi reddetti (geçici silme sınırı). {wait} dk bekleniyor, sonra devam edilecek.", "error")
-                    if not _wait_limit(wait, log, stop):
-                        break
-                    driver.refresh()
-                    _wait_for_timeline(driver, cfg, url, log, stop, timeout=60)
-                elif outcome in ("not_reply", "not_post", "unknown"):
-                    result[outcome] += 1
+            if _run_feed(driver, cfg, known, log, on_count, stop, result, _Pacer(cfg),
+                         lambda: _wait_for_timeline(driver, cfg, url, log, stop, timeout=60)) == "end":
+                result["reason"] = "finished"
+                log("Akışın sonuna ulaşıldı.", "info")
 
         if stop.is_set() and not result["reason"]:
             result["reason"] = "stopped"

@@ -62,6 +62,11 @@ def main() -> int:
     p.add_argument("--archive", default="",
                    help="X arşivindeki tweets.js ya da açılmış arşiv klasörü: listeyi arşivden alıp "
                         "her tweet'in sayfasına tek tek gider (profilde görünmeyen eski tweet'ler için)")
+    p.add_argument("--since", default="",
+                   help="Başlangıç tarihi YYYY-AA-GG (dahil). --archive yoksa X aramasıyla ay ay bu aralıktaki "
+                        "tweet'leri bulur (arama modu); --archive ile arşivi bu aralığa süzer")
+    p.add_argument("--until", default="",
+                   help="Bitiş tarihi YYYY-AA-GG (dahil; boşsa bugün)")
     p.add_argument("--progress", default="",
                    help="Arşiv modunda ilerleme dosyası (varsayılan: arşivin yanında xcleaner_ilerleme.txt)")
     p.add_argument("--max", type=int, default=0, dest="max_delete", help="En fazla bu kadar sil (0 = sınırsız)")
@@ -104,7 +109,7 @@ def main() -> int:
         username=args.username, browser_path=args.browser, profile_dir=args.profile,
         attach=args.attach, dry_run=args.dry_run, only_replies=args.only_replies,
         only_posts=args.only_posts, retry_missing=args.retry_missing,
-        mentions_as_replies=not args.mentions_are_posts, archive=args.archive, progress_file=args.progress, auth_token=token, max_delete=args.max_delete,
+        mentions_as_replies=not args.mentions_are_posts, since=args.since, until=args.until, archive=args.archive, progress_file=args.progress, auth_token=token, max_delete=args.max_delete,
         min_delay=args.delay_min, max_delay=args.delay_max,
         window_max=window_max, window_min=window_min,
     )
@@ -117,7 +122,8 @@ def main() -> int:
     if not cfg.dry_run and not args.yes:
         what = {"replies": "yanıtlar", "posts": "normal gönderiler (yanıtlar hariç)"}.get(
             cfg.kind, "gönderi ve yanıtlar")
-        print(f"@{cfg.username} hesabındaki {what} KALICI olarak silinecek. Bu geri alınamaz.")
+        span = f" ({cfg.since or 'en baştan'} – {cfg.until or 'bugüne'} arası)" if (cfg.since or cfg.until) else ""
+        print(f"@{cfg.username} hesabındaki {what}{span} KALICI olarak silinecek. Bu geri alınamaz.")
         if input("Devam etmek için 'evet' yaz: ").strip().lower() not in {"evet", "yes", "e", "y"}:
             print("İptal edildi.")
             return 1
