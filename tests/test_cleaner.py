@@ -464,3 +464,12 @@ def test_set_session_cookie_uses_cdp():
     assert cmd == "Network.setCookie"
     assert params["name"] == "auth_token" and params["value"] == FAKE_TOKEN
     assert params["domain"] == ".x.com" and params["secure"] and params["httpOnly"]
+
+
+def test_cli_token_problem_never_echoes_token():
+    import cli
+    assert cli.token_problem(FAKE_TOKEN) == ""
+    assert "Ctrl+V" in cli.token_problem("\x16")
+    assert "boş" in cli.token_problem("   ")
+    msg = cli.token_problem("auth_token=" + FAKE_TOKEN)
+    assert "uzunluk: 51" in msg and "karakter: 2" in msg and FAKE_TOKEN not in msg

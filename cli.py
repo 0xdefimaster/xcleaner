@@ -5,7 +5,35 @@ import os
 import sys
 import threading
 
-from cleaner import Config, run
+from cleaner import AUTH_TOKEN_RE, Config, run
+
+
+def _clipboard() -> str:
+    """Panodaki metin (Windows/macOS/Linux, Python'un kendi tkinter'ı ile). Okunamazsa ''."""
+    try:
+        import tkinter
+        root = tkinter.Tk()
+        root.withdraw()
+        try:
+            return root.clipboard_get()
+        finally:
+            root.destroy()
+    except Exception:
+        return ""
+
+
+def token_problem(token: str) -> str:
+    """auth_token neden geçersiz? Değerin kendisini ASLA göstermez. Sorun yoksa ''."""
+    t = token.strip().strip('"')
+    if not t:
+        return "auth_token boş geldi. Sağ tıkla yapıştır ya da kopyalayıp boş Enter'a bas."
+    if "\x16" in t:
+        return "Ctrl+V bu gizli alanda çalışmıyor. Sağ tıkla yapıştır ya da kopyalayıp boş Enter'a bas."
+    if AUTH_TOKEN_RE.match(t):
+        return ""
+    bad = sum(1 for c in t if not c.isascii() or not c.isalnum())
+    return (f"auth_token geçersiz görünüyor (okunan uzunluk: {len(t)}, harf/rakam olmayan karakter: {bad}). "
+            "Beklenen: yaklaşık 40 harf ve rakam. Yalnızca Value sütunundaki değeri kopyala.")
 
 
 def main() -> int:
@@ -39,7 +67,15 @@ def main() -> int:
         print("Normal tarayıcında x.com açıkken: F12 > Application (Uygulama) > Cookies (Çerezler) > "
               "https://x.com > auth_token satırının Value değerini kopyala.")
         print("Bu değer hesabının anahtarıdır: kimseyle, hiçbir sohbette paylaşma.")
-        token = getpass.getpass("auth_token'ı yapıştır (ekranda görünmez) ve Enter'a bas: ")
+        token = getpass.getpass("auth_token'ı SAĞ TIKLA yapıştırıp Enter'a bas (ekranda görünmez). "
+                                "Ya da kopyaladıktan sonra hiçbir şey yazmadan Enter'a bas, panodan okunur: ")
+        if not token.strip():
+            token = _clipboard()
+            print("Panodan okundu." if token.strip() else "Pano boş ya da okunamadı.")
+        problem = token_problem(token)
+        if problem:
+            print(f"Hata: {problem}", file=sys.stderr)
+            return 2
 
     cfg = Config(
         username=args.username, browser_path=args.browser, profile_dir=args.profile,
