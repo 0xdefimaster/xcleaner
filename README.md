@@ -161,7 +161,24 @@ python cli.py kullanici_adi --max 50 --delay-min 4 --delay-max 8
 # 4) Yalnızca yanıtlarını sil, normal gönderilere dokunma (önce say)
 python cli.py kullanici_adi --only-replies --dry-run
 python cli.py kullanici_adi --only-replies
+
+# 5) Çok tweet varsa: listeyi X arşivinden al (bkz. "Arşiv modu")
+python cli.py kullanici_adi --archive "C:\Users\ben\twitter-arsiv" --only-replies --dry-run --max 20
+python cli.py kullanici_adi --archive "C:\Users\ben\twitter-arsiv" --only-replies
 ```
+
+### Arşiv modu (binlerce tweet için)
+
+Profil sayfası kaydırılarak çok eski tweet'lere genelde ulaşılamaz; X akışı bir noktadan sonra yüklemeyi bırakır. Arşiv modunda liste X'ten indirdiğin arşivden alınır ve araç her tweet'in kendi sayfasına (`x.com/<kullanıcı>/status/<id>`) tek tek gider.
+
+- **Arşivi indir:** X → Ayarlar → Hesabın → Verilerinin arşivini indir. Gelen zip'i aç. `--archive` ya da arayüzdeki "X ARŞİVİ" alanına açılmış klasörü ya da `data/tweets.js` dosyasını ver (`tweets-part1.js` gibi parçalar varsa klasörü vermek yeterli).
+- **Ne silinir:** `--only-replies` ile yalnızca arşivde yanıt olarak işaretli tweet'ler (`in_reply_to_status_id_str`); onsuz repost'lar hariç bütün tweet'lerin. Repost'lara hiç dokunulmaz.
+- **Yalnızca o tweet:** Tweet sayfasında üstte yanıt verdiğin gönderi, altta başka yanıtlar da görünür. Araç yalnızca bağlantısı arşivdeki ID'yle birebir eşleşen tweet'e dokunur; yazar kontrolü de yine yapılır.
+- **Sıra:** En eskiden yeniye.
+- **Kaldığı yerden devam:** Silinen ve sayfası bulunamayan (zaten silinmiş) tweet'ler arşivin yanındaki `xcleaner_ilerleme.txt` dosyasına yazılır. Durdurup tekrar başlatınca bunlar atlanır. Baştan almak istersen bu dosyayı sil. (`--progress` ile başka bir yer verebilirsin.) Deneme modu bu dosyaya yazmaz.
+- **Güvenlik freni:** İlk 20 tweet'in hiçbiri sayfasında bulunamazsa (yanlış hesap, X sınırı, arayüz değişikliği) araç hiçbir şey silmeden durur. Sonradan 20 tweet üst üste bulunamazsa profil sayfasının yüklendiğini kontrol eder; yüklenmiyorsa durur.
+- **Süre:** Her tweet için sayfa açılışı + bekleme süresi: binlerce tweet saatler sürer. Araç başta tahmini süreyi yazar. İşi parçalara bölebilirsin (`--max`).
+- **Deneme:** Önce `--dry-run --max 20` ile birkaç tweet'in bulunup "silinebilir" dendiğini gör.
 
 Çalışırken **Ctrl+C** ile güvenle durdurabilirsin.
 
@@ -170,6 +187,8 @@ python cli.py kullanici_adi --only-replies
 | `username` | X kullanıcı adın ya da profil linkin (zorunlu) | – |
 | `--dry-run` | Hiçbir şey silme, sadece say | kapalı |
 | `--only-replies` | Yalnızca yanıtları sil, normal gönderilere dokunma (bkz. [SSS](#sık-sorulan-sorular)) | kapalı |
+| `--archive YOL` | Listeyi X arşivinden al (bkz. [Arşiv modu](#arşiv-modu-binlerce-tweet-için)) | – |
+| `--progress DOSYA` | Arşiv modunda ilerleme dosyası | arşivin yanında `xcleaner_ilerleme.txt` |
 | `--max N` | En fazla N gönderi sil (0 = sınırsız) | `0` |
 | `--delay-min` / `--delay-max` | İki silme arası bekleme (sn, en az 1) | `2.5` / `4.5` |
 | `--browser` | `brave`, `chrome`, `edge`, `chromium` ya da .exe yolu | varsayılan tarayıcın |
@@ -309,11 +328,14 @@ python cli.py your_username --dry-run              # count only
 python cli.py your_username                        # delete (asks for confirmation)
 python cli.py your_username --max 50 --delay-min 4 --delay-max 8
 python cli.py your_username --only-replies --dry-run  # replies only, count first
+python cli.py your_username --archive path/to/archive --only-replies --dry-run --max 20
 ```
 
 | Option | Meaning | Default |
 |---|---|---|
 | `--dry-run` | Don't delete, just count | off |
+| `--archive PATH` | Take the list from your downloaded X archive (`data/tweets.js` or the unzipped folder) and open each tweet's own page, oldest first. Reaches old tweets the profile timeline no longer loads. Only the tweet whose link matches the archive ID is touched; reposts are skipped. Progress is saved next to the archive (`xcleaner_ilerleme.txt`) so a stopped run resumes. Stops without deleting if none of the first 20 tweets can be found. | – |
+| `--progress FILE` | Progress file for `--archive` | next to the archive |
 | `--only-replies` | Delete only your replies, leave normal posts alone. Uses the `in_reply_to_status_id_str` field in the data X loads for the timeline; anything not confirmed as a reply is left untouched. Self-replies in your own threads count as replies. Dry-run first. | off |
 | `--max N` | Delete at most N posts (0 = unlimited) | `0` |
 | `--delay-min` / `--delay-max` | Seconds between deletions (min 1) | `2.5` / `4.5` |

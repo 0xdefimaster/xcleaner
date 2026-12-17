@@ -19,6 +19,11 @@ def main() -> int:
     p.add_argument("--dry-run", action="store_true", help="Silmeden yalnızca say")
     p.add_argument("--only-replies", action="store_true",
                    help="Yalnızca yanıtlarını sil; normal gönderilere dokunma")
+    p.add_argument("--archive", default="",
+                   help="X arşivindeki tweets.js ya da açılmış arşiv klasörü: listeyi arşivden alıp "
+                        "her tweet'in sayfasına tek tek gider (profilde görünmeyen eski tweet'ler için)")
+    p.add_argument("--progress", default="",
+                   help="Arşiv modunda ilerleme dosyası (varsayılan: arşivin yanında xcleaner_ilerleme.txt)")
     p.add_argument("--max", type=int, default=0, dest="max_delete", help="En fazla bu kadar sil (0 = sınırsız)")
     p.add_argument("--delay-min", type=float, default=2.5, help="Silmeler arası en az bekleme (sn)")
     p.add_argument("--delay-max", type=float, default=4.5, help="Silmeler arası en çok bekleme (sn)")
@@ -27,7 +32,8 @@ def main() -> int:
 
     cfg = Config(
         username=args.username, browser_path=args.browser, profile_dir=args.profile,
-        attach=args.attach, dry_run=args.dry_run, only_replies=args.only_replies, max_delete=args.max_delete,
+        attach=args.attach, dry_run=args.dry_run, only_replies=args.only_replies,
+        archive=args.archive, progress_file=args.progress, max_delete=args.max_delete,
         min_delay=args.delay_min, max_delay=args.delay_max,
     )
     try:

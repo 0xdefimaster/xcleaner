@@ -108,6 +108,20 @@ _CAPTURE_JS = r"""
 })();
 """
 
+# Arşiv modu: tweet sayfasında, kendi bağlantısı (zaman damgası linki) bu ID olan
+# gönderiyi bulur. Sayfadaki diğer gönderilere (üstteki ana gönderi, alttaki
+# yanıtlar) asla dokunulmaz.
+_FIND_STATUS_JS = """
+const id = arguments[0];
+const re = new RegExp('/status/' + id + '(?:[/?#]|$)');
+for (const a of document.querySelectorAll('[data-testid="primaryColumn"] article')) {
+  for (const l of a.querySelectorAll('a[href*="/status/"]')) {
+    if (l.querySelector('time')) { if (re.test(l.getAttribute('href') || '')) return a; break; }
+  }
+}
+return null;
+"""
+
 _DRAIN_JS = "const b = window.__xcBuf || []; window.__xcBuf = []; return b;"
 _HOOKED_JS = "return !!window.__xcHooked;"
 _STATUS_RE = re.compile(r"/status/(\d+)")
@@ -167,6 +181,108 @@ def classify_tweets(payload, out: Optional[dict] = None) -> dict:
         elif isinstance(node, list):
             stack.extend(node)
     return out
+
+
+# ---------------------------------------------------------------- X arşivi
+# X'in "verilerinin arşivi" içindeki data/tweets.js (eski arşivlerde tweet.js;
+# büyük arşivlerde ek olarak tweets-part1.js ...). Biçim:
+#   window.YTD.tweets.part0 = [ { "tweet": { "id_str": ..., "in_reply_to_status_id_str": ..., ... } }, ... ]
+_ARCHIVE_FILE_RE = re.compile(r"^tweets?(?:-part\d+)?\.js$", re.IGNORECASE)
+PROGRESS_NAME = "xcleaner_ilerleme.txt"
+MISSING_STREAK = 20     # üst üste bu kadar tweet sayfada bulunamazsa sayfa sağlığı kontrol edilir
+
+
+def find_archive_files(path: str) -> list[str]:
+    """Bir dosya ya da arşiv klasörü (veya içindeki data/) verilebilir."""
+    if not path:
+        return []
+    p = Path(path).expanduser()
+    if p.is_file():
+        return [str(p)]
+    for d in (p, p / "data"):
+        if d.is_dir():
+            files = sorted(f for f in d.iterdir() if f.is_file() and _ARCHIVE_FILE_RE.match(f.name))
+            if files:
+                return [str(f) for f in files]
+    return []
+
+
+def parse_archive_js(text: str) -> list[dict]:
+    """tweets.js içeriğini [{'id', 'reply_to', 'reply_to_user', 'retweet'}] listesine çevirir."""
+    text = text.lstrip("\ufeff")
+    eq = text.find("=")
+    if eq < 0 or not text[:eq].strip().startswith("window.YTD."):
+        raise ValueError("Bu bir X arşiv dosyası değil (window.YTD.… = [...] bekleniyordu).")
+    data = json.loads(text[eq + 1:].strip().rstrip(";"))
+    if not isinstance(data, list):
+        raise ValueError("Arşiv dosyasında tweet listesi yok.")
+    out = []
+    for item in data:
+        t = item.get("tweet", item) if isinstance(item, dict) else None
+        if not isinstance(t, dict):
+            continue
+        tid = str(t.get("id_str") or t.get("id") or "")
+        if not tid.isdigit():
+            continue
+        out.append({
+            "id": tid,
+            "reply_to": str(t.get("in_reply_to_status_id_str") or "") or None,
+            "reply_to_user": str(t.get("in_reply_to_screen_name") or ""),
+            "retweet": str(t.get("full_text") or "").startswith("RT @"),
+        })
+    return out
+
+
+def load_archive(path: str) -> list[dict]:
+    files = find_archive_files(path)
+    if not files:
+        raise ValueError("Arşivde tweets.js bulunamadı. Dosyanın kendisini ya da açılmış arşiv klasörünü ver.")
+    seen: dict = {}
+    for f in files:
+        with open(f, encoding="utf-8-sig") as fh:
+            for t in parse_archive_js(fh.read()):
+                seen[t["id"]] = t
+    if not seen:
+        raise ValueError("Arşiv dosyasında hiç tweet okunamadı.")
+    return list(seen.values())
+
+
+def archive_targets(tweets: list[dict], only_replies: bool) -> tuple[list[str], dict]:
+    """Silinecek tweet ID'leri (en eskiden yeniye) ve özet sayılar."""
+    stats = {"toplam": len(tweets), "yanıt": 0, "repost": 0, "gönderi": 0}
+    ids = []
+    for t in tweets:
+        if t["retweet"]:
+            stats["repost"] += 1             # repost'lar "Sil" ile değil geri alma ile kalkar: atla
+            continue
+        if t["reply_to"]:
+            stats["yanıt"] += 1
+        else:
+            stats["gönderi"] += 1
+        if t["reply_to"] or not only_replies:
+            ids.append(t["id"])
+    ids.sort(key=int)                         # tweet ID'leri zamanla artar: en eski önce
+    return ids, stats
+
+
+def default_progress_path(archive: str) -> str:
+    p = Path(archive).expanduser()
+    return str((p.parent if p.is_file() else p) / PROGRESS_NAME)
+
+
+def load_progress(path: str) -> set:
+    """Daha önce işlenmiş (silinmiş ya da sayfası olmayan) tweet ID'leri."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return {ln.split()[0] for ln in fh if ln.strip() and ln.split()[0].isdigit()}
+    except FileNotFoundError:
+        return set()
+
+
+def _record(path: str, ids, status: str) -> None:
+    with open(path, "a", encoding="utf-8") as fh:
+        for i in ids:
+            fh.write(f"{i} {status}\n")
 
 
 def _absorb(driver, known: dict) -> None:
@@ -287,6 +403,8 @@ class Config:
     attach: str = ""                # "127.0.0.1:9222" -> açık tarayıcıya bağlan
     dry_run: bool = False           # True: hiçbir şey silmeden say
     only_replies: bool = False      # True: yalnızca yanıtları sil, normal gönderilere dokunma
+    archive: str = ""               # X arşivi (tweets.js ya da klasör): listeyi arşivden al
+    progress_file: str = ""         # arşiv modunda işlenenlerin kaydı (boşsa arşivin yanında)
     max_delete: int = 0             # 0 = sınırsız
     min_delay: float = 2.5          # iki silme arası bekleme (sn)
     max_delay: float = 4.5
@@ -310,6 +428,11 @@ class Config:
             if not os.path.isfile(self.browser_path):
                 raise ValueError("Uygun tarayıcı bulunamadı. Brave, Chrome veya Edge kurulu olmalı (Firefox ve Safari desteklenmiyor). İstersen tarayıcı yolunu elle gir.")
             self.profile_dir = _resolve_profile_dir(self.profile_dir)
+        if self.archive:
+            self.archive = str(Path(self.archive.strip().strip('"')).expanduser())
+            if not find_archive_files(self.archive):
+                raise ValueError("Arşivde tweets.js bulunamadı. Dosyanın kendisini ya da açılmış arşiv klasörünü ver.")
+            self.progress_file = self.progress_file or default_progress_path(self.archive)
         if self.max_delete < 0:
             raise ValueError("max_delete negatif olamaz.")
         if self.min_delay < 1.0 or self.max_delay < self.min_delay:
@@ -516,17 +639,158 @@ def _handle_article(driver, art, cfg: Config, stop: threading.Event,
     return "deleted"
 
 
+def _open_status(driver, cfg: Config, tid: str, stop: threading.Event, timeout: float = 12.0):
+    """Tweet sayfasını açar; ID'si tutan gönderiyi döner, bulunamazsa None."""
+    driver.get(f"https://x.com/{cfg.username}/status/{tid}")
+    deadline = time.time() + timeout
+    while time.time() < deadline and not stop.is_set():
+        art = driver.execute_script(_FIND_STATUS_JS, tid)
+        if art is not None:
+            return art
+        stop.wait(0.5)
+    return None
+
+
+def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
+                 on_count: CountFn, stop: threading.Event, result: dict) -> None:
+    """Arşivden gelen listedeki her tweet'in sayfasına gidip yalnızca o tweet'i siler."""
+    done_before = load_progress(cfg.progress_file)
+    todo = [t for t in targets if t not in done_before]
+    log(f"İşlenecek: {len(todo)} tweet (daha önce işlenmiş, atlanan: {len(targets) - len(todo)}). "
+        f"İlerleme kaydı: {cfg.progress_file}", "info")
+    if todo and not cfg.dry_run:
+        hours = len(todo) * (5 + (cfg.min_delay + cfg.max_delay) / 2) / 3600
+        log(f"Tahmini süre: yaklaşık {hours:.1f} saat. İstediğin an durdurabilirsin; "
+            "tekrar başlatınca kaldığı yerden devam eder.", "info")
+
+    streak: list = []          # üst üste sayfada bulunamayan ID'ler
+    found_any = False
+    errors = 0
+    profile_url = f"https://x.com/{cfg.username}/with_replies"
+
+    def flush_missing():
+        nonlocal streak
+        result["not_found"] += len(streak)
+        if not cfg.dry_run:
+            _record(cfg.progress_file, streak, "yok")
+        streak = []
+
+    for n, tid in enumerate(todo, 1):
+        if stop.is_set():
+            break
+        done = result["would_delete"] if cfg.dry_run else result["deleted"]
+        if cfg.max_delete and done >= cfg.max_delete:
+            result["reason"] = "max_reached"
+            log(f"Üst sınıra ulaşıldı ({cfg.max_delete}).", "info")
+            break
+        tag = f"[{n}/{len(todo)}]"
+        try:
+            art = _open_status(driver, cfg, tid, stop)
+            if art is None:
+                if stop.is_set():
+                    break
+                streak.append(tid)
+                if len(streak) >= MISSING_STREAK:
+                    if not found_any:
+                        result["reason"] = "archive_not_found"
+                        log(f"İlk {MISSING_STREAK} tweet'in hiçbiri sayfasında bulunamadı. Giriş yapılan hesap "
+                            "arşivdeki hesap mı? X geçici sınır koymuş ya da arayüzü değişmiş olabilir. "
+                            "Hiçbir şey silinmedi ve kaydedilmedi.", "error")
+                        streak = []
+                        break
+                    log(f"{MISSING_STREAK} tweet üst üste bulunamadı; X sayfaları yüklüyor mu kontrol ediliyor...", "info")
+                    driver.get(profile_url)
+                    if not _wait_for_timeline(driver, cfg, profile_url, log, stop, timeout=30):
+                        result["reason"] = "page_not_loading"
+                        log("Profil sayfası da yüklenmiyor: X geçici sınır koymuş ya da oturum kapanmış olabilir. "
+                            "Bir süre sonra tekrar başlat; kaldığı yerden devam eder.", "error")
+                        streak = []
+                        break
+                    log(f"Sayfalar yükleniyor; bu {MISSING_STREAK} tweet zaten silinmiş sayıldı.", "info")
+                    flush_missing()
+                continue
+            found_any = True
+            if streak:
+                flush_missing()
+            outcome = _handle_article(driver, art, cfg, stop, known)
+            errors = 0
+        except StaleElementReferenceException:
+            log(f"{tag} Sayfa değişti, bu tweet atlandı (sonraki çalıştırmada yeniden denenir).", "error")
+            continue
+        except (NoSuchWindowException, InvalidSessionIdException):
+            result["reason"] = "browser_closed"
+            log("Tarayıcı kapatıldı, işlem durduruldu.", "error")
+            break
+        except WebDriverException as exc:
+            errors += 1
+            log(f"{tag} Bir tweet atlandı: {type(exc).__name__}", "error")
+            _close_menu(driver)
+            if errors >= 5:
+                result["reason"] = "too_many_errors"
+                log("Üst üste 5 hata: X arayüzü değişmiş olabilir. Durduruluyor.", "error")
+                break
+            continue
+
+        if outcome == "deleted":
+            result["deleted"] += 1
+            _record(cfg.progress_file, [tid], "silindi")
+            on_count(result["deleted"])
+            log(f"{tag} Silindi. Toplam: {result['deleted']}", "success")
+            stop.wait(random.uniform(cfg.min_delay, cfg.max_delay))
+            continue
+        if outcome == "dry":
+            result["would_delete"] += 1
+            on_count(result["would_delete"])
+            log(f"{tag} [deneme] Silinebilir: {tid}", "success")
+        elif outcome == "unsure":
+            log(f"{tag} Silme onaylandı ama tweet yerinde kaldı; sonraki çalıştırmada yeniden denenir.", "error")
+        elif outcome in ("not_reply", "unknown"):
+            result[outcome] += 1
+            log(f"{tag} Dokunulmadı ({'normal gönderi' if outcome == 'not_reply' else 'emin olunamadı'}): {tid}", "info")
+        else:
+            result["skipped"] += 1
+            log(f"{tag} Atlandı (silme seçeneği yok ya da yazarı sen değilsin): {tid}", "info")
+        stop.wait(random.uniform(1.0, 2.0))   # sayfa açışları arasında da nazik ol
+
+    if streak:
+        if found_any and not result["reason"] and not stop.is_set():
+            flush_missing()
+        else:
+            result["not_found"] += len(streak)
+    if not result["reason"]:
+        result["reason"] = "stopped" if stop.is_set() else "finished"
+
+
 def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
         stop: Optional[threading.Event] = None) -> dict:
     """Temizliği çalıştırır. {'deleted', 'would_delete', 'reason'} döner."""
     cfg.validate()
     stop = stop or threading.Event()
     on_count = on_count or (lambda n: None)
-    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0}
+    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0,
+              "not_found": 0, "skipped": 0}
     url = f"https://x.com/{cfg.username}/with_replies"
     driver = None
     proc = None
     known: dict = {}                     # gönderi_id -> yanıt mı (yalnızca --only-replies)
+    targets: list = []
+
+    if cfg.archive:
+        try:
+            tweets = load_archive(cfg.archive)
+        except (OSError, ValueError) as exc:
+            result["reason"] = "archive_invalid"
+            log(f"Arşiv okunamadı: {exc}", "error")
+            return result
+        known = {t["id"]: bool(t["reply_to"]) for t in tweets}   # arşiv: X'in kendi kaydı
+        targets, stats = archive_targets(tweets, cfg.only_replies)
+        log(f"Arşiv okundu: {stats['toplam']} tweet = {stats['yanıt']} yanıt, {stats['gönderi']} normal gönderi, "
+            f"{stats['repost']} repost (repost'lara dokunulmaz). Hedef: {len(targets)} "
+            f"{'yanıt' if cfg.only_replies else 'tweet'}.", "info")
+        if not targets:
+            result["reason"] = "finished"
+            log("Arşivde silinecek tweet yok.", "info")
+            return result
 
     try:
         log(f"Tarayıcı başlatılıyor: {cfg.browser_path or cfg.attach}", "info")
@@ -544,7 +808,7 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
                 "kapat ve tekrar dene. Tarayıcının kendi günlük profilini (User Data) profil olarak verme: "
                 "yeni Chrome/Edge/Brave sürümleri otomasyonu varsayılan profilde engelliyor.", "error")
             return result
-        if cfg.only_replies:
+        if cfg.only_replies and not cfg.archive:
             try:
                 driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": _CAPTURE_JS})
             except WebDriverException as exc:
@@ -557,7 +821,7 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
             if not stop.is_set():
                 log("Zaman çizelgesi bulunamadı (giriş yapılmamış ya da profil boş olabilir).", "error")
             return result
-        if cfg.only_replies and not driver.execute_script(_HOOKED_JS):
+        if cfg.only_replies and not cfg.archive and not driver.execute_script(_HOOKED_JS):
             result["reason"] = "hook_failed"
             log("Yanıt tespiti sayfada çalışmıyor; güvenlik için hiçbir şey silinmedi.", "error")
             return result
@@ -565,63 +829,66 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
             + (" YALNIZCA YANITLAR: normal gönderilere dokunulmayacak." if cfg.only_replies else "")
             + (" DENEME MODU: hiçbir şey silinmeyecek." if cfg.dry_run else ""), "success")
 
-        stagnant = refreshes = errors = 0
-        while not stop.is_set():
-            done = result["would_delete"] if cfg.dry_run else result["deleted"]
-            if cfg.max_delete and done >= cfg.max_delete:
-                result["reason"] = "max_reached"
-                log(f"Üst sınıra ulaşıldı ({cfg.max_delete}).", "info")
-                break
-
-            art = _next_article(driver)
-            if art is None:
-                stagnant = 0 if _scroll(driver, stop) else stagnant + 1
-                if stagnant >= cfg.stagnant_limit:
-                    if cfg.dry_run or refreshes >= 2:
-                        result["reason"] = "finished"
-                        log("Akışın sonuna ulaşıldı.", "info")
-                        break
-                    refreshes += 1
-                    log(f"Akışın sonu göründü, kalan var mı diye sayfa yenileniyor ({refreshes}/2)...", "info")
-                    driver.refresh()
-                    _wait_for_timeline(driver, cfg, url, log, stop, timeout=60)
-                    stagnant = 0
-                continue
-
-            try:
-                outcome = _handle_article(driver, art, cfg, stop, known)
-                errors = 0
-            except StaleElementReferenceException:
-                continue
-            except (NoSuchWindowException, InvalidSessionIdException):
-                result["reason"] = "browser_closed"
-                log("Tarayıcı kapatıldı, işlem durduruldu.", "error")
-                break
-            except WebDriverException as exc:
-                errors += 1
-                log(f"Bir gönderi atlandı: {type(exc).__name__}", "error")
-                _close_menu(driver)
-                _mark_skip(driver, art)
-                if errors >= 5:
-                    result["reason"] = "too_many_errors"
-                    log("Üst üste 5 hata: X arayüzü değişmiş olabilir. Durduruluyor.", "error")
+        if cfg.archive:
+            _run_archive(driver, cfg, targets, known, log, on_count, stop, result)
+        else:
+            stagnant = refreshes = errors = 0
+            while not stop.is_set():
+                done = result["would_delete"] if cfg.dry_run else result["deleted"]
+                if cfg.max_delete and done >= cfg.max_delete:
+                    result["reason"] = "max_reached"
+                    log(f"Üst sınıra ulaşıldı ({cfg.max_delete}).", "info")
                     break
-                continue
 
-            if outcome == "deleted":
-                result["deleted"] += 1
-                stagnant = refreshes = 0
-                on_count(result["deleted"])
-                log(f"Silindi. Toplam: {result['deleted']}", "success")
-                stop.wait(random.uniform(cfg.min_delay, cfg.max_delay))
-            elif outcome == "dry":
-                result["would_delete"] += 1
-                on_count(result["would_delete"])
-                log(f"[deneme] Silinebilir {'yanıt' if cfg.only_replies else 'gönderi'} #{result['would_delete']}", "success")
-            elif outcome == "unsure":
-                log("Silme onaylandı ama gönderi yerinde kaldı; atlanıyor.", "error")
-            elif outcome in ("not_reply", "unknown"):
-                result[outcome] += 1
+                art = _next_article(driver)
+                if art is None:
+                    stagnant = 0 if _scroll(driver, stop) else stagnant + 1
+                    if stagnant >= cfg.stagnant_limit:
+                        if cfg.dry_run or refreshes >= 2:
+                            result["reason"] = "finished"
+                            log("Akışın sonuna ulaşıldı.", "info")
+                            break
+                        refreshes += 1
+                        log(f"Akışın sonu göründü, kalan var mı diye sayfa yenileniyor ({refreshes}/2)...", "info")
+                        driver.refresh()
+                        _wait_for_timeline(driver, cfg, url, log, stop, timeout=60)
+                        stagnant = 0
+                    continue
+
+                try:
+                    outcome = _handle_article(driver, art, cfg, stop, known)
+                    errors = 0
+                except StaleElementReferenceException:
+                    continue
+                except (NoSuchWindowException, InvalidSessionIdException):
+                    result["reason"] = "browser_closed"
+                    log("Tarayıcı kapatıldı, işlem durduruldu.", "error")
+                    break
+                except WebDriverException as exc:
+                    errors += 1
+                    log(f"Bir gönderi atlandı: {type(exc).__name__}", "error")
+                    _close_menu(driver)
+                    _mark_skip(driver, art)
+                    if errors >= 5:
+                        result["reason"] = "too_many_errors"
+                        log("Üst üste 5 hata: X arayüzü değişmiş olabilir. Durduruluyor.", "error")
+                        break
+                    continue
+
+                if outcome == "deleted":
+                    result["deleted"] += 1
+                    stagnant = refreshes = 0
+                    on_count(result["deleted"])
+                    log(f"Silindi. Toplam: {result['deleted']}", "success")
+                    stop.wait(random.uniform(cfg.min_delay, cfg.max_delay))
+                elif outcome == "dry":
+                    result["would_delete"] += 1
+                    on_count(result["would_delete"])
+                    log(f"[deneme] Silinebilir {'yanıt' if cfg.only_replies else 'gönderi'} #{result['would_delete']}", "success")
+                elif outcome == "unsure":
+                    log("Silme onaylandı ama gönderi yerinde kaldı; atlanıyor.", "error")
+                elif outcome in ("not_reply", "unknown"):
+                    result[outcome] += 1
 
         if stop.is_set() and not result["reason"]:
             result["reason"] = "stopped"
@@ -630,7 +897,10 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
         verb = "silinebilir" if cfg.dry_run else "silindi"
         kind = "yanıt" if cfg.only_replies else "gönderi"
         log(f"Bitti: {total} {kind} {verb}.", "success" if total else "info")
-        if cfg.only_replies:
+        if cfg.archive:
+            log(f"Sayfası bulunamayan (büyük ihtimalle zaten silinmiş): {result['not_found']}, "
+                f"atlanan: {result['skipped']}.", "info")
+        elif cfg.only_replies:
             log(f"Dokunulmadı: {result['not_reply']} normal gönderi, "
                 f"{result['unknown']} yanıt olup olmadığı anlaşılamayan gönderi.", "info")
             if result["unknown"] and not total:

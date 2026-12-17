@@ -10,3 +10,6 @@ browser_profile/
 build/
 dist/
 .venv/
+
+# Arşiv modu ilerleme kaydı
+xcleaner_ilerleme.txt

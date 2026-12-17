@@ -57,6 +57,7 @@ async def start(
     attach: str = Form(""),
     dry_run: bool = Form(False),
     only_replies: bool = Form(False),
+    archive: str = Form(""),
     max_delete: int = Form(0),
 ):
     if not origin_ok(request.headers.get("origin")):
@@ -66,7 +67,7 @@ async def start(
 
     cfg = Config(
         username=username, browser_path=browser_path, profile_dir=profile_dir or "browser_profile",
-        attach=attach.strip(), dry_run=dry_run, only_replies=only_replies, max_delete=max_delete,
+        attach=attach.strip(), dry_run=dry_run, only_replies=only_replies, archive=archive.strip(), max_delete=max_delete,
     )
     try:
         cfg.validate()

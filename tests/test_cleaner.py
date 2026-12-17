@@ -280,3 +280,142 @@ def test_only_replies_skips_when_author_unreadable():
     import threading
     drv = _ReplyFakeDriver(None, "/kullanici/status/201", [])
     assert cleaner._handle_article(drv, object(), _only_replies_cfg(), threading.Event(), {"201": True}) == "unknown"
+
+
+# --- --archive ------------------------------------------------------------
+# MOCK arşiv: X arşivindeki data/tweets.js biçimini taklit eden elle yazılmış
+# örnek. Gerçek bir hesabın verisi değildir.
+import json as _json  # noqa: E402
+import threading as _threading  # noqa: E402
+
+MOCK_ARCHIVE = [
+    {"tweet": {"id_str": "300", "full_text": "normal gönderi", "in_reply_to_status_id_str": None}},
+    {"tweet": {"id_str": "120", "full_text": "@a yanıt", "in_reply_to_status_id_str": "5",
+               "in_reply_to_screen_name": "a"}},
+    {"tweet": {"id_str": "250", "full_text": "RT @b: repost", "in_reply_to_status_id_str": None}},
+    {"tweet": {"id_str": "1000", "full_text": "thread devamı", "in_reply_to_status_id_str": "300",
+               "in_reply_to_screen_name": "kullanici"}},
+    {"tweet": {"id_str": "99", "full_text": "eski yanıt", "in_reply_to_status_id_str": "1"}},
+]
+
+
+def _archive_text(items, part="part0"):
+    return f"window.YTD.tweets.{part} = " + _json.dumps(items, ensure_ascii=False)
+
+
+def test_parse_archive_js():
+    tweets = cleaner.parse_archive_js("\ufeff" + _archive_text(MOCK_ARCHIVE))
+    by_id = {t["id"]: t for t in tweets}
+    assert set(by_id) == {"300", "120", "250", "1000", "99"}
+    assert by_id["120"]["reply_to"] == "5" and by_id["120"]["reply_to_user"] == "a"
+    assert by_id["300"]["reply_to"] is None
+    assert by_id["250"]["retweet"] is True
+
+
+def test_parse_archive_js_accepts_unwrapped_items():
+    tweets = cleaner.parse_archive_js(_archive_text([{"id_str": "7", "in_reply_to_status_id_str": "1"}]))
+    assert tweets == [{"id": "7", "reply_to": "1", "reply_to_user": "", "retweet": False}]
+
+
+@pytest.mark.parametrize("text", ["", "{}", "var x = 1", "window.YTD.tweets.part0 = {}"])
+def test_parse_archive_js_rejects_other_files(text):
+    with pytest.raises(ValueError):
+        cleaner.parse_archive_js(text)
+
+
+def test_archive_targets_only_replies_oldest_first():
+    ids, stats = cleaner.archive_targets(cleaner.parse_archive_js(_archive_text(MOCK_ARCHIVE)), True)
+    assert ids == ["99", "120", "1000"]          # sayısal sıra (metin sırası değil), repost yok
+    assert stats == {"toplam": 5, "yanıt": 3, "repost": 1, "gönderi": 1}
+
+
+def test_archive_targets_all_skips_reposts():
+    ids, _ = cleaner.archive_targets(cleaner.parse_archive_js(_archive_text(MOCK_ARCHIVE)), False)
+    assert ids == ["99", "120", "300", "1000"]
+
+
+def test_find_and_load_archive_folder_with_parts(tmp_path):
+    data = tmp_path / "arsiv" / "data"
+    data.mkdir(parents=True)
+    (data / "tweets.js").write_text(_archive_text(MOCK_ARCHIVE[:3]), encoding="utf-8")
+    (data / "tweets-part1.js").write_text(_archive_text(MOCK_ARCHIVE[3:], "part1"), encoding="utf-8")
+    (data / "like.js").write_text("window.YTD.like.part0 = []", encoding="utf-8")
+    files = cleaner.find_archive_files(str(tmp_path / "arsiv"))
+    assert [os.path.basename(f) for f in files] == ["tweets-part1.js", "tweets.js"]
+    assert len(cleaner.load_archive(str(tmp_path / "arsiv"))) == 5
+    assert cleaner.find_archive_files(str(data / "tweets.js")) == [str(data / "tweets.js")]
+    assert cleaner.find_archive_files(str(tmp_path / "yok")) == []
+
+
+def test_validate_archive(tmp_path):
+    f = tmp_path / "tweets.js"
+    f.write_text(_archive_text(MOCK_ARCHIVE), encoding="utf-8")
+    cfg = _cfg(tmp_path, archive=str(f))
+    cfg.validate()
+    assert cfg.progress_file == str(tmp_path / cleaner.PROGRESS_NAME)
+    with pytest.raises(ValueError):
+        _cfg(tmp_path, archive=str(tmp_path / "yok.js")).validate()
+
+
+def test_progress_roundtrip(tmp_path):
+    p = str(tmp_path / "ilerleme.txt")
+    assert cleaner.load_progress(p) == set()
+    cleaner._record(p, ["1", "2"], "yok")
+    cleaner._record(p, ["3"], "silindi")
+    assert cleaner.load_progress(p) == {"1", "2", "3"}
+
+
+def _archive_run(tmp_path, monkeypatch, present, targets, dry=False, max_delete=0, progress=None):
+    """MOCK sürücüyle _run_archive: `present` sayfada bulunan ID'ler."""
+    opened, handled = [], []
+    monkeypatch.setattr(cleaner, "_open_status",
+                        lambda d, c, tid, s, timeout=12.0: (opened.append(tid), tid if tid in present else None)[1])
+    monkeypatch.setattr(cleaner, "_handle_article",
+                        lambda d, art, c, s, known=None: (handled.append(art), "dry" if c.dry_run else "deleted")[1])
+    monkeypatch.setattr(cleaner, "_wait_for_timeline", lambda *a, **k: True)
+    monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
+
+    class D:
+        def get(self, url):
+            pass
+
+    cfg = Config(username="kullanici", only_replies=True, dry_run=dry, max_delete=max_delete,
+                 progress_file=progress or str(tmp_path / "ilerleme.txt"))
+    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0,
+              "not_found": 0, "skipped": 0}
+    cleaner._run_archive(D(), cfg, targets, {}, lambda m, s="info": None, lambda n: None,
+                         _threading.Event(), result)
+    return result, opened, handled, cfg.progress_file
+
+
+def test_archive_run_deletes_and_records(tmp_path, monkeypatch):
+    res, opened, handled, prog = _archive_run(tmp_path, monkeypatch, {"1", "3"}, ["1", "2", "3"])
+    assert handled == ["1", "3"] and res["deleted"] == 2 and res["not_found"] == 1
+    assert res["reason"] == "finished"
+    assert open(prog).read().splitlines() == ["1 silindi", "2 yok", "3 silindi"]
+
+
+def test_archive_run_resumes_from_progress(tmp_path, monkeypatch):
+    prog = tmp_path / "ilerleme.txt"
+    prog.write_text("1 silindi\n2 yok\n")
+    res, opened, _, _ = _archive_run(tmp_path, monkeypatch, {"3"}, ["1", "2", "3"], progress=str(prog))
+    assert opened == ["3"] and res["deleted"] == 1
+
+
+def test_archive_run_stops_if_nothing_is_ever_found(tmp_path, monkeypatch):
+    targets = [str(i) for i in range(1, 50)]
+    res, opened, handled, prog = _archive_run(tmp_path, monkeypatch, set(), targets)
+    assert res["reason"] == "archive_not_found"
+    assert len(opened) == cleaner.MISSING_STREAK and handled == []
+    assert not os.path.exists(prog)              # hiçbir şey "yok" diye kaydedilmedi
+
+
+def test_archive_run_dry_run_writes_no_progress(tmp_path, monkeypatch):
+    res, _, handled, prog = _archive_run(tmp_path, monkeypatch, {"1", "2"}, ["1", "2"], dry=True)
+    assert res["would_delete"] == 2 and res["deleted"] == 0
+    assert not os.path.exists(prog)
+
+
+def test_archive_run_respects_max(tmp_path, monkeypatch):
+    res, _, handled, _ = _archive_run(tmp_path, monkeypatch, {"1", "2", "3"}, ["1", "2", "3"], max_delete=2)
+    assert res["deleted"] == 2 and res["reason"] == "max_reached"
