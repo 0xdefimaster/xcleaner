@@ -571,7 +571,7 @@ def test_describe_tabs_about_blank():
 
 def test_selectors_have_testid_free_fallbacks():
     assert "main" in cleaner._ROOT_JS
-    assert 'aria-haspopup="menu"' in cleaner._CARET_JS
+    assert "aria-haspopup" in cleaner._CARET_JS and "right" in cleaner._CARET_JS   # sağ üstteki ⋯ önce
     assert "alertdialog" in cleaner._CONFIRM_JS
     assert "/status/" in cleaner._AUTHOR_JS
 

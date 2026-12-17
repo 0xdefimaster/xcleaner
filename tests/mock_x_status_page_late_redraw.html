@@ -21,7 +21,7 @@ let owner = null;
 const close = () => document.querySelectorAll('[role="menu"],[role="alertdialog"]').forEach(e => e.remove());
 document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
 document.addEventListener('click', e => {
-  const b = e.target.closest('[aria-haspopup="menu"]');
+  const b = e.target.closest('[aria-haspopup="menu"]'); if (b) (window.clicks = window.clicks || []).push(b.dataset.kind);
   if (b) { close(); owner = b.closest('article'); const m = document.createElement('div'); m.setAttribute('role', 'menu');
     for (const t of MENUS[b.dataset.kind]) { const i = document.createElement('div'); i.setAttribute('role', 'menuitem'); i.textContent = t; m.appendChild(i); }
     setTimeout(() => document.body.appendChild(m), 300); return; }

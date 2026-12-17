@@ -98,8 +98,19 @@ _CARET_JS = """
 const a = arguments[0];
 const t = a.querySelector('[data-testid="caret"]');
 if (t) return [t];
-return [...a.querySelectorAll('button[aria-haspopup="menu"], [role="button"][aria-haspopup="menu"]')]
-  .filter(b => b.closest('article') === a);
+// "⋯" düğmesi: gönderinin SAĞ ÜST köşesindeki düğme (alıntı içindekiler hariç).
+const ar = a.getBoundingClientRect();
+const rect = (b) => b.getBoundingClientRect();
+const own = [...a.querySelectorAll('button, [role="button"]')]
+  .filter(b => b.closest('article') === a && rect(b).width > 0 && rect(b).height > 0);
+const header = own.filter(b => rect(b).top - ar.top < 90).sort((x, y) => rect(y).right - rect(x).right);
+const isMenu = (b) => b.getAttribute('aria-haspopup') === 'menu';
+const out = [];
+const add = (b) => { if (b && !out.includes(b)) out.push(b); };
+add(header.find(isMenu));             // 1) sağ üstteki menü düğmesi (⋯)
+add(header[0]);                       // 2) sağ üstteki düğme (menü işareti olmasa bile)
+own.filter(isMenu).forEach(add);      // 3) son çare: gönderideki diğer menü düğmeleri
+return out;
 """
 
 _MENU_ITEMS_JS = """
@@ -726,7 +737,7 @@ def _handle_article(driver, art, cfg: Config, stop: threading.Event,
 
     target = None
     seen: list = []                      # teşhis: açılan menülerin ilk seçenekleri (arayüz metni)
-    for idx in range(min(len(carets), 4)):   # ilk menü "Sil" içermiyorsa (ör. paylaş) sıradakini dene
+    for idx in range(min(len(carets), 3)):   # önce sağ üstteki ⋯; "Sil" yoksa sıradaki
         carets = driver.execute_script(_CARET_JS, art) or []   # sayfa yeniden çizildiyse taze al
         if idx >= len(carets):
             break
