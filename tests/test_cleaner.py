@@ -375,9 +375,14 @@ def _archive_run(tmp_path, monkeypatch, present, targets, dry=False, max_delete=
     monkeypatch.setattr(cleaner, "_wait_for_timeline", lambda *a, **k: True)
     monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
 
+    monkeypatch.setattr(cleaner, "_settle", lambda *a, **k: None)
+
     class D:
         def get(self, url):
             pass
+
+        def execute_script(self, *a):
+            return None
 
     cfg = Config(username="kullanici", only_replies=True, dry_run=dry, max_delete=max_delete,
                  progress_file=progress or str(tmp_path / "ilerleme.txt"))
@@ -484,7 +489,13 @@ def test_archive_run_logs_every_tweet(tmp_path, monkeypatch):
     result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0,
               "not_found": 0, "skipped": 0}
     targets = [str(i) for i in range(1, 13)]
-    cleaner._run_archive(object(), cfg, targets, {}, lambda m, s="info": logs.append(m), lambda n: None,
+    monkeypatch.setattr(cleaner, "_settle", lambda *a, **k: None)
+
+    class D:
+        def execute_script(self, *a):
+            return None
+
+    cleaner._run_archive(D(), cfg, targets, {}, lambda m, s="info": logs.append(m), lambda n: None,
                          _threading.Event(), result)
     assert sum("Açılıyor" in m for m in logs) == 12
     assert any(m.startswith("[2/12] Sayfada bulunamadı") for m in logs)
@@ -576,3 +587,57 @@ def test_find_confirm_picks_delete_button():
             return [B("İptal"), B("Sil")]
 
     assert cleaner._find_confirm(D()).text == "Sil"
+
+
+def test_archive_run_retries_after_redraw(tmp_path, monkeypatch):
+    """Sayfa yeniden çizilince (ilk denemede menü kaybolur) bir kez daha denenir."""
+    calls = []
+
+    def handle(d, art, c, s, known=None, why=None, tid=None):
+        calls.append(art)
+        if len(calls) == 1:
+            why.append(cleaner.SKIP_NO_DELETE + " (görülen menüler: Bağlantıyı kopyala)")
+            return "skipped"
+        return "dry"
+
+    monkeypatch.setattr(cleaner, "_open_status", lambda d, c, tid, s, timeout=12.0: "eski")
+    monkeypatch.setattr(cleaner, "_handle_article", handle)
+    monkeypatch.setattr(cleaner, "_settle", lambda *a, **k: None)
+    monkeypatch.setattr(cleaner, "_close_menu", lambda d: None)
+    monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
+
+    class D:
+        def execute_script(self, js, *a):
+            return "taze" if js == cleaner._FIND_STATUS_JS else None
+
+    cfg = Config(username="kullanici", only_replies=True, dry_run=True, progress_file=str(tmp_path / "p.txt"))
+    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0,
+              "not_found": 0, "skipped": 0}
+    cleaner._run_archive(D(), cfg, ["1"], {}, lambda m, s="info": None, lambda n: None,
+                         _threading.Event(), result)
+    assert calls == ["taze", "taze"] and result["would_delete"] == 1 and result["skipped"] == 0
+
+
+def test_archive_run_does_not_retry_foreign_author(tmp_path, monkeypatch):
+    calls = []
+
+    def handle(d, art, c, s, known=None, why=None, tid=None):
+        calls.append(art)
+        why.append("yazarı sen değilsin")
+        return "skipped"
+
+    monkeypatch.setattr(cleaner, "_open_status", lambda d, c, tid, s, timeout=12.0: "a")
+    monkeypatch.setattr(cleaner, "_handle_article", handle)
+    monkeypatch.setattr(cleaner, "_settle", lambda *a, **k: None)
+    monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
+
+    class D:
+        def execute_script(self, *a):
+            return None
+
+    cfg = Config(username="kullanici", only_replies=True, dry_run=True, progress_file=str(tmp_path / "p.txt"))
+    result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0,
+              "not_found": 0, "skipped": 0}
+    cleaner._run_archive(D(), cfg, ["1"], {}, lambda m, s="info": None, lambda n: None,
+                         _threading.Event(), result)
+    assert len(calls) == 1 and result["skipped"] == 1

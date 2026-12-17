@@ -651,6 +651,32 @@ def _reply_status(driver, art, known: dict, stop: threading.Event,
     return None
 
 
+SKIP_NO_CARET = "üç nokta (menü) düğmesi bulunamadı"
+SKIP_NO_DELETE = "açılan menülerde 'Sil' seçeneği yok"
+SKIP_NO_CONFIRM = "silme onay penceresi bulunamadı"
+_RETRYABLE = (SKIP_NO_CARET, SKIP_NO_DELETE, SKIP_NO_CONFIRM)
+
+_PAGE_SIG_JS = "return [document.querySelectorAll('article').length, document.documentElement.scrollHeight];"
+
+
+def _settle(driver, stop: threading.Event, quiet: float = 1.5, max_wait: float = 8.0) -> None:
+    """X tweet sayfası önce yalnızca tweet'i, 1-2 sn sonra üstüne yanıtlanan gönderiyi
+    çizer ve sayfa kayar. Gönderi sayısı ve sayfa yüksekliği `quiet` sn değişmeyene
+    kadar (en fazla `max_wait`) bekler."""
+    last, since = None, time.time()
+    deadline = time.time() + max_wait
+    while time.time() < deadline and not stop.is_set():
+        try:
+            sig = driver.execute_script(_PAGE_SIG_JS)
+        except WebDriverException:
+            return
+        if sig != last:
+            last, since = sig, time.time()
+        elif time.time() - since >= quiet:
+            return
+        stop.wait(0.3)
+
+
 def _safe_text(el) -> str:
     try:
         return el.text or ""
@@ -674,6 +700,8 @@ def _handle_article(driver, art, cfg: Config, stop: threading.Event,
     author = driver.execute_script(_AUTHOR_JS, art)
     if author is not None and author.strip("/").lower() != cfg.username.lower():
         _mark_skip(driver, art)          # başkasının gönderisi: menüyü hiç açma
+        if why is not None:
+            why.append("yazarı sen değilsin")
         return "skipped"
 
     if cfg.only_replies:
@@ -694,25 +722,35 @@ def _handle_article(driver, art, cfg: Config, stop: threading.Event,
 
     carets = driver.execute_script(_CARET_JS, art) or []
     if not carets:
-        return skip("üç nokta (menü) düğmesi bulunamadı")
+        return skip(SKIP_NO_CARET)
 
     target = None
-    for caret in carets[:4]:             # ilk menü "Sil" içermiyorsa (ör. paylaş) sıradakini dene
+    seen: list = []                      # teşhis: açılan menülerin ilk seçenekleri (arayüz metni)
+    for idx in range(min(len(carets), 4)):   # ilk menü "Sil" içermiyorsa (ör. paylaş) sıradakini dene
+        carets = driver.execute_script(_CARET_JS, art) or []   # sayfa yeniden çizildiyse taze al
+        if idx >= len(carets):
+            break
+        caret = carets[idx]
         driver.execute_script("arguments[0].scrollIntoView({block:'center'});", caret)
         stop.wait(0.6)
         driver.execute_script("arguments[0].click();", caret)
         try:
-            items = WebDriverWait(driver, 4).until(lambda d: d.execute_script(_MENU_ITEMS_JS) or False)
+            WebDriverWait(driver, 4).until(lambda d: d.execute_script(_MENU_ITEMS_JS) or False)
         except TimeoutException:
+            seen.append("(menü açılmadı)")
             _close_menu(driver)
             continue
-        target = next((i for i in items if _safe_text(i) and is_delete_label(_safe_text(i))), None)
+        stop.wait(0.4)                   # menü seçenekleri tam yüklensin
+        items = driver.execute_script(_MENU_ITEMS_JS) or []
+        texts = [_safe_text(i).strip() for i in items]
+        target = next((i for i, t in zip(items, texts) if t and is_delete_label(t)), None)
         if target is not None:
             break
+        seen.append("/".join(t.splitlines()[0][:25] for t in texts[:3] if t) or "(boş menü)")
         _close_menu(driver)
-        stop.wait(0.3)
+        stop.wait(0.5)
     if target is None:
-        return skip("açılan menülerde 'Sil' seçeneği yok")
+        return skip(f"{SKIP_NO_DELETE} (görülen menüler: {'; '.join(seen) or '-'})")
     if cfg.dry_run:
         _close_menu(driver)
         _mark_skip(driver, art)
@@ -722,7 +760,7 @@ def _handle_article(driver, art, cfg: Config, stop: threading.Event,
     try:
         confirm = WebDriverWait(driver, 6).until(lambda d: _find_confirm(d) or False)
     except TimeoutException:
-        return skip("silme onay penceresi bulunamadı")
+        return skip(SKIP_NO_CONFIRM)
     try:
         confirm.click()
     except WebDriverException:
@@ -843,8 +881,26 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
             found_any = True
             if streak:
                 flush_missing()
-            why: list = []
-            outcome = _handle_article(driver, art, cfg, stop, known, why, tid)
+            _settle(driver, stop)
+            art = driver.execute_script(_FIND_STATUS_JS, tid, cfg.username) or art
+            outcome, why = "skipped", []
+            for attempt in range(2):
+                why = []
+                try:
+                    outcome = _handle_article(driver, art, cfg, stop, known, why, tid)
+                except StaleElementReferenceException:
+                    if attempt:
+                        raise
+                    outcome, why = "skipped", ["sayfa yeniden çizildi"]
+                if outcome != "skipped" or attempt or not why or not (
+                        why[0] == "sayfa yeniden çizildi" or why[0].startswith(_RETRYABLE)):
+                    break
+                _close_menu(driver)      # sayfa değişmiş olabilir: otursun, tweet'i yeniden bul, bir kez daha
+                _settle(driver, stop)
+                fresh = driver.execute_script(_FIND_STATUS_JS, tid, cfg.username)
+                if fresh is None:
+                    break
+                art = fresh
             errors = 0
         except StaleElementReferenceException:
             log(f"{tag} Sayfa değişti, bu tweet atlandı (sonraki çalıştırmada yeniden denenir).", "error")

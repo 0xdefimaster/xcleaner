@@ -1,0 +1,43 @@
+<!-- MOCK: data-testid'siz X benzeri tweet sayfası (gerçek X HTML'i değil) -->
+<html><body>
+<main>
+ <article id="parent"><div><a href="/baskasi">baskasi</a> <a href="/baskasi/status/5"><time>t</time></a>
+   <button aria-haspopup="menu" data-kind="caret-other">...</button></div><p>ana gönderi</p>
+   <button aria-haspopup="menu" data-kind="share">paylaş</button></article>
+ <article id="target"><div><a href="/kullanici">k</a> <span><time>t</time></span> <a href="/kullanici/status/201/analytics">Etkinliği görüntüle</a>
+   <button aria-haspopup="menu" data-kind="grok">grok</button>
+   <button aria-haspopup="menu" data-kind="caret">...</button></div><p>hedef yanıt</p>
+   <div><article id="quote"><a href="/ucuncu/status/20"><time>q</time></a>
+     <button aria-haspopup="menu" data-kind="caret">...</button></article></div>
+   <button aria-haspopup="menu" data-kind="share">paylaş</button></article>
+ <article id="child"><div><a href="/biri">biri</a> <a href="/biri/status/2010"><time>t</time></a>
+   <button aria-haspopup="menu" data-kind="caret-other">...</button></div></article>
+</main>
+<aside><article id="side"><a href="/kullanici/status/201"><time>s</time></a></article></aside>
+<script>
+const MENUS = {"caret": ["Profiline sabitle", "Sil", "Gönderi etkinliğini görüntüle"],
+  "caret-other": ["Takip et", "Sessize al", "Bildir"], "grok": ["Grok'a sor"], "share": ["Bağlantıyı kopyala"]};
+let owner = null;
+const close = () => document.querySelectorAll('[role="menu"],[role="alertdialog"]').forEach(e => e.remove());
+document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+document.addEventListener('click', e => {
+  const b = e.target.closest('[aria-haspopup="menu"]');
+  if (b) { close(); owner = b.closest('article'); const m = document.createElement('div'); m.setAttribute('role', 'menu');
+    for (const t of MENUS[b.dataset.kind]) { const i = document.createElement('div'); i.setAttribute('role', 'menuitem'); i.textContent = t; m.appendChild(i); }
+    setTimeout(() => document.body.appendChild(m), 300); return; }
+  const it = e.target.closest('[role="menuitem"]');
+  if (it && it.textContent === 'Sil') { close(); const d = document.createElement('div'); d.setAttribute('role', 'alertdialog');
+    d.innerHTML = '<p>Gönderi silinsin mi?</p><button>Sil</button><button>İptal</button>';
+    setTimeout(() => document.body.appendChild(d), 300); return; }
+  if (e.target.closest('[role="alertdialog"] button') && e.target.textContent === 'Sil') { close(); owner.remove(); window.deleted = (window.deleted || 0) + 1; }
+});
+</script><script>
+setTimeout(() => {
+  const t = document.getElementById('target');
+  const p = document.createElement('article'); p.id = 'late-parent';
+  p.innerHTML = '<a href="/konut">konut</a> <a href="/konut/status/7"><time>t</time></a><button aria-haspopup="menu" data-kind="caret-other">...</button><p>yanıtlanan gönderi</p>';
+  t.parentElement.insertBefore(p, t.parentElement.firstChild);
+  const c = t.cloneNode(true); t.replaceWith(c);
+  window.redrawn = true;
+}, 1200);
+</script></body></html>
