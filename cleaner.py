@@ -70,10 +70,15 @@ const n = a.querySelector('[data-testid="User-Name"] a[href]');
 if (n) return n.getAttribute('href');
 // X data-testid'leri kaldırdıysa: gönderinin kendi bağlantısı (zaman damgası) /<yazar>/status/<id>
 for (const l of a.querySelectorAll('a[href*="/status/"]')) {
-  if (l.querySelector('time')) {
+  if (l.querySelector('time') && l.closest('article') === a) {   // alıntının değil, kendi bağlantısı
     const m = (l.getAttribute('href') || '').match(/^(?:https?:\/\/[^\/]+)?\/([^\/?#]+)\/status\//);
     return m ? '/' + m[1] : null;
   }
+}
+// son çare: gönderideki ilk profil bağlantısı (avatar / ad) -> /<kullanıcı>
+for (const l of a.querySelectorAll('a[href^="/"]')) {
+  const h = l.getAttribute('href') || '';
+  if (/^\/[A-Za-z0-9_]{1,15}$/.test(h) && l.closest('article') === a) return h;
 }
 return null;
 """
@@ -118,7 +123,7 @@ return out;
 _STATUS_HREF_JS = """
 const a = arguments[0];
 for (const l of a.querySelectorAll('a[href*="/status/"]')) {
-  if (l.querySelector('time')) return l.getAttribute('href');
+  if (l.querySelector('time') && l.closest('article') === a) return l.getAttribute('href');
 }
 return null;
 """
@@ -167,15 +172,41 @@ _CAPTURE_JS = r"""
 # Arşiv modu: tweet sayfasında, kendi bağlantısı (zaman damgası linki) bu ID olan
 # gönderiyi bulur. Sayfadaki diğer gönderilere (üstteki ana gönderi, alttaki
 # yanıtlar) asla dokunulmaz.
-_FIND_STATUS_JS = _ROOT_JS + """
+_FIND_STATUS_JS = _ROOT_JS + r"""
 const id = arguments[0];
 const re = new RegExp('/status/' + id + '(?:[/?#]|$)');
-for (const a of __top('article')) {
-  for (const l of a.querySelectorAll('a[href*="/status/"]')) {
-    if (l.querySelector('time')) { if (re.test(l.getAttribute('href') || '')) return a; break; }
-  }
-}
-return null;
+const links = [...document.querySelectorAll('a[href*="/status/' + id + '"]')]
+  .filter(l => __root.contains(l) && re.test(l.getAttribute('href') || ''));
+const outer = (arts) => arts.find(a => !a.parentElement || !a.parentElement.closest('article')) || arts[0] || null;
+// 1) zaman damgası bu ID'ye bağlanan gönderi (alıntı içindeki değil, en dıştaki)
+const timed = links.filter(l => l.querySelector('time')).map(l => l.closest('article')).filter(Boolean);
+if (timed.length) return outer(timed);
+// 2) X zaman damgasını bağlantı yapmıyorsa: bu ID'ye bağlantı içeren TEK gönderi varsa o
+const arts = [...new Set(links.map(l => l.closest('article')).filter(Boolean))];
+if (arts.length === 1) return arts[0];
+if (arts.length > 1) return null;
+// 3) Tweet sayfasındayız (/<kullanıcı>/status/<id>) ve ana tweet kendi ID'sine hiç bağlanmıyor:
+//    üstteki/alttaki gönderilerin hepsinin kendi zaman damgalı bağlantısı vardır; ana tweet,
+//    zaman damgalı bağlantısı OLMAYAN, kullanıcının profiline bağlanan ve menü düğmesi olan
+//    TEK gönderidir. Birden fazla aday varsa hiçbirine dokunulmaz.
+const user = (arguments[1] || '').toLowerCase();
+if (!user || !re.test(location.pathname) ||
+    !location.pathname.toLowerCase().startsWith('/' + user + '/status/')) return null;
+const cands = __top('article').filter(a =>
+  ![...a.querySelectorAll('a[href*="/status/"]')].some(l => l.querySelector('time') && l.closest('article') === a) &&
+  [...a.querySelectorAll('a[href]')].some(l => (l.getAttribute('href') || '').toLowerCase() === '/' + user) &&
+  a.querySelector('[aria-haspopup="menu"], [data-testid="caret"]'));
+return cands.length === 1 ? cands[0] : null;
+"""
+
+# Tweet sayfasında hedef bulunamadığında teşhis: yalnızca sayılar ve sayfa yolu.
+_NOTFOUND_DIAG_JS = _ROOT_JS + r"""
+const id = arguments[0];
+const links = [...document.querySelectorAll('a[href*="/status/' + id + '"]')];
+return [location.pathname.replace(/\/status\/\d+/, '/status/<id>'), __top('article').length,
+        document.querySelectorAll('article').length, links.length,
+        links.filter(l => l.querySelector('time')).length, document.querySelectorAll('time').length,
+        !!document.querySelector('main')];
 """
 
 _DRAIN_JS = "const b = window.__xcBuf || []; window.__xcBuf = []; return b;"
@@ -605,9 +636,11 @@ def _wait_for_timeline(driver, cfg: Config, url: str, log: LogFn,
     return False
 
 
-def _reply_status(driver, art, known: dict, stop: threading.Event) -> Optional[bool]:
-    """True: yanıt, False: normal gönderi, None: bilinmiyor."""
-    tid = status_id_from_href(driver.execute_script(_STATUS_HREF_JS, art))
+def _reply_status(driver, art, known: dict, stop: threading.Event,
+                  tid: Optional[str] = None) -> Optional[bool]:
+    """True: yanıt, False: normal gönderi, None: bilinmiyor. tid verilirse (arşiv
+    modu: gönderi zaten o ID ile bulundu) sayfadan okunmaz."""
+    tid = tid or status_id_from_href(driver.execute_script(_STATUS_HREF_JS, art))
     if tid is None:
         return None
     for _ in range(3):                   # veri gönderiden biraz sonra gelmiş olabilir
@@ -634,7 +667,8 @@ def _find_confirm(driver):
 
 
 def _handle_article(driver, art, cfg: Config, stop: threading.Event,
-                    known: Optional[dict] = None, why: Optional[list] = None) -> str:
+                    known: Optional[dict] = None, why: Optional[list] = None,
+                    tid: Optional[str] = None) -> str:
     """Tek bir gönderiyi işler.
     'deleted' | 'dry' | 'skipped' | 'unsure' | 'not_reply' | 'unknown' döner."""
     author = driver.execute_script(_AUTHOR_JS, art)
@@ -646,7 +680,7 @@ def _handle_article(driver, art, cfg: Config, stop: threading.Event,
         if author is None:               # yazarı okunamadıysa yanıt modunda risk alma
             _mark_skip(driver, art)
             return "unknown"
-        status = _reply_status(driver, art, known if known is not None else {}, stop)
+        status = _reply_status(driver, art, known if known is not None else {}, stop, tid)
         if status is not True:
             _mark_skip(driver, art)      # normal gönderi ya da emin değiliz: dokunma
             return "not_reply" if status is False else "unknown"
@@ -717,13 +751,22 @@ def _fmt_dur(sec: float) -> str:
     return f"{h} sa {m} dk" if h else (f"{m} dk {sec % 60} sn" if m else f"{sec} sn")
 
 
+def _notfound_diag(driver, tid: str) -> str:
+    try:
+        path, top, allart, links, timed, times, main = driver.execute_script(_NOTFOUND_DIAG_JS, tid)
+        return (f"(teşhis: adres {path}, ana gönderi {top}, tüm article {allart}, main {'var' if main else 'yok'}, "
+                f"bu tweet'e bağlantı {links}, zaman damgalı {timed}, time {times})")
+    except Exception as exc:
+        return f"(teşhis alınamadı: {type(exc).__name__})"
+
+
 def _open_status(driver, cfg: Config, tid: str, stop: threading.Event, timeout: float = 12.0):
     """Tweet sayfasını açar; ID'si tutan gönderiyi döner, bulunamazsa None."""
     driver.get(f"https://x.com/{cfg.username}/status/{tid}")
     _bring_to_front(driver)
     deadline = time.time() + timeout
     while time.time() < deadline and not stop.is_set():
-        art = driver.execute_script(_FIND_STATUS_JS, tid)
+        art = driver.execute_script(_FIND_STATUS_JS, tid, cfg.username)
         if art is not None:
             return art
         stop.wait(0.5)
@@ -776,7 +819,8 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
                 if stop.is_set():
                     break
                 streak.append(tid)
-                log(f"{tag} Sayfada bulunamadı (büyük ihtimalle zaten silinmiş), geçiliyor.", "info")
+                log(f"{tag} Sayfada bulunamadı (büyük ihtimalle zaten silinmiş), geçiliyor. "
+                    f"{_notfound_diag(driver, tid)}", "info")
                 if len(streak) >= MISSING_STREAK:
                     if not found_any:
                         result["reason"] = "archive_not_found"
@@ -800,7 +844,7 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
             if streak:
                 flush_missing()
             why: list = []
-            outcome = _handle_article(driver, art, cfg, stop, known, why)
+            outcome = _handle_article(driver, art, cfg, stop, known, why, tid)
             errors = 0
         except StaleElementReferenceException:
             log(f"{tag} Sayfa değişti, bu tweet atlandı (sonraki çalıştırmada yeniden denenir).", "error")

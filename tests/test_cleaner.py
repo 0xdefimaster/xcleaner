@@ -371,7 +371,7 @@ def _archive_run(tmp_path, monkeypatch, present, targets, dry=False, max_delete=
     monkeypatch.setattr(cleaner, "_open_status",
                         lambda d, c, tid, s, timeout=12.0: (opened.append(tid), tid if tid in present else None)[1])
     monkeypatch.setattr(cleaner, "_handle_article",
-                        lambda d, art, c, s, known=None, why=None: (handled.append(art), "dry" if c.dry_run else "deleted")[1])
+                        lambda d, art, c, s, known=None, why=None, tid=None: (handled.append(art), "dry" if c.dry_run else "deleted")[1])
     monkeypatch.setattr(cleaner, "_wait_for_timeline", lambda *a, **k: True)
     monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
 
@@ -478,7 +478,7 @@ def test_cli_token_problem_never_echoes_token():
 def test_archive_run_logs_every_tweet(tmp_path, monkeypatch):
     logs = []
     monkeypatch.setattr(cleaner, "_open_status", lambda d, c, tid, s, timeout=12.0: tid if tid != "2" else None)
-    monkeypatch.setattr(cleaner, "_handle_article", lambda d, art, c, s, known=None, why=None: "dry")
+    monkeypatch.setattr(cleaner, "_handle_article", lambda d, art, c, s, known=None, why=None, tid=None: "dry")
     monkeypatch.setattr(cleaner.random, "uniform", lambda a, b: 0)
     cfg = Config(username="kullanici", only_replies=True, dry_run=True, progress_file=str(tmp_path / "p.txt"))
     result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "unknown": 0,
