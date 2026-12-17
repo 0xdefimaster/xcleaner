@@ -314,7 +314,7 @@ def test_parse_archive_js():
 
 def test_parse_archive_js_accepts_unwrapped_items():
     tweets = cleaner.parse_archive_js(_archive_text([{"id_str": "7", "in_reply_to_status_id_str": "1"}]))
-    assert tweets == [{"id": "7", "reply_to": "1", "reply_to_user": "", "retweet": False, "created_at": ""}]
+    assert tweets == [{"id": "7", "reply_to": "1", "reply_to_user": "", "retweet": False, "mention_start": False, "created_at": ""}]
 
 
 @pytest.mark.parametrize("text", ["", "{}", "var x = 1", "window.YTD.tweets.part0 = {}"])
@@ -845,3 +845,9 @@ def test_profile_url_matches_kind():
     assert Config(username="ad", only_posts=True).profile_url == "https://x.com/ad"
     assert Config(username="ad", only_replies=True).profile_url == "https://x.com/ad/with_replies"
     assert Config(username="ad").profile_url == "https://x.com/ad/with_replies"
+
+
+def test_parse_archive_marks_mention_start():
+    tweets = cleaner.parse_archive_js('window.YTD.tweets.part0 = [{"tweet": {"id_str": "1", "full_text": " @a MOCK"}},'
+                                      ' {"tweet": {"id_str": "2", "full_text": "MOCK @a"}}]')
+    assert [t["mention_start"] for t in tweets] == [True, False]

@@ -1227,6 +1227,11 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
         log(f"Arşiv okundu: {stats['toplam']} tweet = {stats['yanıt']} yanıt, {stats['gönderi']} normal gönderi, "
             f"{stats['repost']} repost (repost'lara dokunulmaz). Hedef: {len(targets)} "
             f"{cfg.kind_word}.", "info")
+        if cfg.only_posts:
+            mention = sum(1 for t in tweets if not t["reply_to"] and not t["retweet"] and t.get("mention_start"))
+            if mention:
+                log(f"Not: bu {len(targets)} gönderinin {mention} tanesi @ ile başlıyor (ör. birini anarak). X bunları yanıt "
+                    "olarak işaretlememiş (bir gönderiye bağlı değiller), bu yüzden gönderi sayılıyor.", "info")
         if not targets:
             result["reason"] = "finished"
             log("Arşivde silinecek tweet yok.", "info")

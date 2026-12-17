@@ -56,6 +56,8 @@ def parse_archive_js(text: str) -> list[dict]:
             "reply_to": str(t.get("in_reply_to_status_id_str") or "") or None,
             "reply_to_user": str(t.get("in_reply_to_screen_name") or ""),
             "retweet": str(t.get("full_text") or "").startswith("RT @"),
+            # Yanıt olarak işaretli değil ama "@ad ..." ile başlıyor: ekranda yanıt gibi görünür.
+            "mention_start": str(t.get("full_text") or "").lstrip().startswith("@"),
             "created_at": str(t.get("created_at") or ""),   # ör. "Wed Oct 10 20:19:24 +0000 2018"
         })
     return out
