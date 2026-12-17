@@ -783,3 +783,59 @@ def test_archive_summary_counts_only(tmp_path):
     assert d["yanıt"] == {"toplam": 3, "silindi": 1, "yok": 1, "kalan": 1}
     assert d["gönderi"] == {"toplam": 1, "silindi": 0, "yok": 0, "kalan": 1}
     assert "eski yanıt" not in _json.dumps(d, ensure_ascii=False)
+
+
+# --- hız sınırı (MOCK zaman) ---------------------------------------------------
+
+@pytest.mark.parametrize("text,expected", [("50/20", (50, 20.0)), (" 30 / 15 ", (30, 15.0)),
+                                           ("0", (0, 20.0)), ("kapalı", (0, 20.0)), ("10/2,5", (10, 2.5))])
+def test_parse_rate(text, expected):
+    assert cleaner.parse_rate(text) == expected
+
+
+@pytest.mark.parametrize("text", ["50", "abc", "50/", "-1/20"])
+def test_parse_rate_rejects(text):
+    with pytest.raises(ValueError):
+        cleaner.parse_rate(text)
+
+
+def test_pacer_sliding_window(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cleaner.time, "time", lambda: now[0])
+    p = cleaner._Pacer(Config(username="a", window_max=3, window_min=10))
+    for _ in range(3):
+        assert p.wait_needed() == 0
+        p.note()
+        now[0] += 60
+    assert p.wait_needed() == pytest.approx(10 * 60 - 180)   # ilk silme 10 dk dolunca açılır
+    now[0] = 1000.0 + 600
+    assert p.wait_needed() == 0
+    assert cleaner._Pacer(Config(username="a", dry_run=True)).wait_needed() == 0
+    assert cleaner._Pacer(Config(username="a", window_max=0)).per_item() == 0
+
+
+def test_archive_run_paces_deletes(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(cleaner, "_pace", lambda pacer, cfg, log, stop: (waits.append(len(pacer.times)), (True, 0.0))[1])
+    res, _, _, _ = _archive_run(tmp_path, monkeypatch, {"1", "2", "3"}, ["1", "2", "3"])
+    assert res["deleted"] == 3 and waits == [0, 1, 2]       # her tweet'ten önce sınır kontrol edildi
+
+
+def test_pace_waits_and_logs(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(cleaner.time, "time", lambda: now[0])
+
+    class Ev:
+        def wait(self, t):
+            now[0] += t
+            return False
+
+        def is_set(self):
+            return False
+    cfg = Config(username="a", window_max=1, window_min=3)
+    p = cleaner._Pacer(cfg)
+    p.note()
+    logs = []
+    ok, waited = cleaner._pace(p, cfg, lambda m, s="info": logs.append(m), Ev())
+    assert ok and waited == pytest.approx(180)
+    assert "Hız sınırı" in logs[0] and logs[1:] == ["Bekleniyor... kalan 2 dk 0 sn.", "Bekleniyor... kalan 1 dk 0 sn."]

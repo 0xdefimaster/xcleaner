@@ -182,6 +182,7 @@ Profil sayfası kaydırılarak çok eski tweet'lere genelde ulaşılamaz; X akı
 - **Sıra:** En eskiden yeniye.
 - **Kaldığı yerden devam:** Silinen ve sayfası bulunamayan (zaten silinmiş) tweet'ler arşivin yanındaki `xcleaner_ilerleme.txt` dosyasına yazılır. Durdurup tekrar başlatınca bunlar atlanır. Baştan almak istersen bu dosyayı sil. (`--progress` ile başka bir yer verebilirsin.) Deneme modu bu dosyaya yazmaz.
 - **Güvenlik freni:** İlk 20 tweet'in hiçbiri sayfasında bulunamazsa (yanlış hesap, X sınırı, arayüz değişikliği) araç hiçbir şey silmeden durur. Sonradan 20 tweet üst üste bulunamazsa profil sayfasının yüklendiğini kontrol eder; yüklenmiyorsa durur.
+- **Hız sınırı:** Varsayılan olarak herhangi bir 20 dakikada en fazla 50 silme yapılır (kullanıcı gözlemi; X'in resmî bir sayısı değil). Sınır dolunca araç kendisi bekler ve her dakika kalan süreyi yazar. `--rate 40/20` gibi değiştirebilir, `--rate 0` ile kapatabilirsin; arayüzde "HIZ SINIRI" alanı.
 - **X'in silme sınırı:** Çok hızlı silince X silmeyi reddedip "Bir sorun oluştu… bir dakika sonra tekrar dene" uyarısı gösterir. Araç bu uyarıyı görünce tweet'i silinmiş saymaz; 1, 3, 5, 10, 15… dakika bekleyip (her dakika kalan süreyi yazar) aynı tweet'i yeniden dener. Ardı ardına 3 tweet "silindi" görünmezse bunu da sınır sayar. Uzun süre (yaklaşık 80 dk) izin gelmezse durur; aynı komutla sonra devam edersin.
 - **Bulunamayanları yeniden dene:** X sınır koyduğu sırada bazı sayfalar boş açılıp "bulunamadı" kaydedilmiş olabilir. İş bitince `--retry-missing` (arayüzde Gelişmiş bölümünde) ile bunları bir kez daha dene.
 - **Süre:** Her tweet için sayfa açılışı + bekleme süresi: binlerce tweet saatler sürer. Araç başta tahmini süreyi yazar. İşi parçalara bölebilirsin (`--max`).
@@ -203,6 +204,7 @@ Yalnızca sayıları yazar (yanıt / kendi thread'ine yanıt / normal gönderi /
 | `--dry-run` | Hiçbir şey silme, sadece say | kapalı |
 | `--only-replies` | Yalnızca yanıtları sil, normal gönderilere dokunma (bkz. [SSS](#sık-sorulan-sorular)) | kapalı |
 | `--only-posts` | Yalnızca normal gönderileri sil, yanıtlara dokunma | kapalı |
+| `--rate N/DK` | Herhangi bir DK dakikada en fazla N silme; dolunca bekler (`0` = kapalı) | `50/20` |
 | `--retry-missing` | Arşiv modunda daha önce "bulunamadı" diye geçilenleri yeniden dene | kapalı |
 | `--archive YOL` | Listeyi X arşivinden al (bkz. [Arşiv modu](#arşiv-modu-binlerce-tweet-için)) | – |
 | `--progress DOSYA` | Arşiv modunda ilerleme dosyası | arşivin yanında `xcleaner_ilerleme.txt` |
@@ -355,6 +357,7 @@ python cli.py your_username --archive path/to/archive --only-replies --dry-run -
 | `--archive PATH` | Take the list from your downloaded X archive (`data/tweets.js` or the unzipped folder) and open each tweet's own page, oldest first. Reaches old tweets the profile timeline no longer loads. Only the tweet whose link matches the archive ID is touched; reposts are skipped. Progress is saved next to the archive (`xcleaner_ilerleme.txt`) so a stopped run resumes. Stops without deleting if none of the first 20 tweets can be found. | – |
 | `--progress FILE` | Progress file for `--archive` | next to the archive |
 | `--only-posts` | Delete only your normal posts, leave replies alone (the web UI has a Replies / Posts / All choice) | off |
+| `--rate N/MIN` | At most N deletes in any MIN minutes, then wait (`0` = off). 50/20 is a user observation, not an official X number | `50/20` |
 | `--retry-missing` | Archive mode: retry tweets earlier recorded as not found | off |
 | `--only-replies` | Delete only your replies, leave normal posts alone. Uses the `in_reply_to_status_id_str` field in the data X loads for the timeline; anything not confirmed as a reply is left untouched. Self-replies in your own threads count as replies. Dry-run first. | off |
 | `--max N` | Delete at most N posts (0 = unlimited) | `0` |

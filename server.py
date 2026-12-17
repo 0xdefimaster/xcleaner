@@ -63,6 +63,8 @@ async def start(
     archive: str = Form(""),
     auth_token: str = Form(""),
     max_delete: int = Form(0),
+    window_max: int = Form(50),
+    window_min: float = Form(20.0),
 ):
     if not origin_ok(request.headers.get("origin")):
         raise HTTPException(403, "İzin verilmeyen kaynak.")
@@ -77,6 +79,7 @@ async def start(
         username=username, browser_path=browser_path, profile_dir=profile_dir or "browser_profile",
         attach=attach.strip(), dry_run=dry_run, only_replies=only_replies, only_posts=kind == "posts",
         retry_missing=retry_missing, archive=archive.strip(), auth_token=auth_token, max_delete=max_delete,
+        window_max=window_max, window_min=window_min,
     )
     try:
         cfg.validate()

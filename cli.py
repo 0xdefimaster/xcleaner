@@ -5,7 +5,7 @@ import os
 import sys
 import threading
 
-from cleaner import AUTH_TOKEN_RE, Config, run
+from cleaner import AUTH_TOKEN_RE, Config, parse_rate, run
 
 
 def _clipboard() -> str:
@@ -64,6 +64,9 @@ def main() -> int:
     p.add_argument("--max", type=int, default=0, dest="max_delete", help="En fazla bu kadar sil (0 = sınırsız)")
     p.add_argument("--delay-min", type=float, default=2.5, help="Silmeler arası en az bekleme (sn)")
     p.add_argument("--delay-max", type=float, default=4.5, help="Silmeler arası en çok bekleme (sn)")
+    p.add_argument("--rate", default="50/20",
+                   help="Hız sınırı 'silme/dakika': X'in sınırına takılmamak için herhangi bir 20 dakikada "
+                        "en fazla 50 silme (varsayılan 50/20; kapatmak için 0)")
     p.add_argument("--yes", action="store_true", help="Onay sorusunu atla")
     args = p.parse_args()
 
@@ -88,11 +91,18 @@ def main() -> int:
             print(f"Hata: {problem}", file=sys.stderr)
             return 2
 
+    try:
+        window_max, window_min = parse_rate(args.rate)
+    except ValueError as exc:
+        print(f"Hata: {exc}", file=sys.stderr)
+        return 2
+
     cfg = Config(
         username=args.username, browser_path=args.browser, profile_dir=args.profile,
         attach=args.attach, dry_run=args.dry_run, only_replies=args.only_replies,
         only_posts=args.only_posts, retry_missing=args.retry_missing, archive=args.archive, progress_file=args.progress, auth_token=token, max_delete=args.max_delete,
         min_delay=args.delay_min, max_delay=args.delay_max,
+        window_max=window_max, window_min=window_min,
     )
     try:
         cfg.validate()

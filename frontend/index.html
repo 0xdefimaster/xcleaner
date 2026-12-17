@@ -40,6 +40,7 @@
   .kind:has(input:checked) small { color:var(--accent); opacity:.8; }
   .row { display:flex; gap:8px; }
   .row input { flex:1; }
+  .rowtxt { font-size:11px; color:var(--muted); align-self:center; white-space:nowrap; }
   .btn2 { padding:0 14px; background:transparent; color:var(--accent); border:1px solid var(--accent); font:inherit; font-size:11px; cursor:pointer; white-space:nowrap; }
   .stats { font-size:11px; color:var(--muted); line-height:1.7; margin-top:8px; display:none; }
   .stats b { color:var(--text); }
@@ -86,6 +87,16 @@
     <div class="field">
       <label for="maxDel">BU SEFERDE EN FAZLA KAÇ TANE (0 = hepsi)</label>
       <input type="number" id="maxDel" value="500" min="0">
+    </div>
+    <div class="field">
+      <label>HIZ SINIRI (X'in silme sınırına takılmamak için)</label>
+      <div class="row">
+        <input type="number" id="winMax" value="50" min="0" title="silme">
+        <span class="rowtxt">silme /</span>
+        <input type="number" id="winMin" value="20" min="1" title="dakika">
+        <span class="rowtxt">dakika</span>
+      </div>
+      <div class="hint">Herhangi bir 20 dakikada en fazla 50 silme; dolunca araç kendisi bekler. 0 = kapalı.</div>
     </div>
     <div class="field">
       <label for="authToken">X GİRİŞ EKRANI AÇILMIYORSA: auth_token ÇEREZİ (opsiyonel)</label>
@@ -188,6 +199,8 @@
     fd.append('max_delete', $('maxDel').value || '0');
     fd.append('dry_run', dry ? 'true' : 'false');
     fd.append('kind', kind);
+    fd.append('window_max', $('winMax').value || '0');
+    fd.append('window_min', $('winMin').value || '20');
     fd.append('retry_missing', $('retryMissing').checked ? 'true' : 'false');
     fd.append('archive', $('archivePath').value.trim());
     fd.append('auth_token', $('authToken').value.trim());
@@ -211,7 +224,7 @@
       const d = JSON.parse(e.data);
       if (d.type === 'log') {
         addLog(d.msg, d.status);
-        const wait = /bekleniyor|sınır/i.test(d.msg) && d.status !== 'success';
+        const wait = /bekleniyor|sınır/i.test(d.msg) && d.status !== 'success' && !/^Tahmini/.test(d.msg);
         $('status').className = 'status' + (wait ? ' wait' : '');
         $('status').textContent = wait ? d.msg : '';
       }

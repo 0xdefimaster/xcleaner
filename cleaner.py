@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import threading
+from collections import deque
 from urllib.parse import urlparse
 import time
 from dataclasses import dataclass, field
@@ -413,6 +414,10 @@ class Config:
     min_delay: float = 2.5          # iki silme arası bekleme (sn)
     max_delay: float = 4.5
     stagnant_limit: int = 5         # sayfa sonu sayılması için hareketsiz kaydırma sayısı
+    # Hız sınırı: herhangi bir `window_min` dakikada en fazla `window_max` silme (0 = kapalı).
+    # X'in silme sınırına çarpıp ceza beklemesi yememek için. Kullanıcı gözlemi: ~50 / 20 dk.
+    window_max: int = 50
+    window_min: float = 20.0
 
     @property
     def kind(self) -> str:
@@ -455,6 +460,8 @@ class Config:
                              "istiyorsan hiçbirini seçme).")
         if self.max_delete < 0:
             raise ValueError("max_delete negatif olamaz.")
+        if self.window_max < 0 or (self.window_max and not 0 < self.window_min <= 24 * 60):
+            raise ValueError("Hız sınırı geçersiz: örn. 20 dakikada 50 silme (kapatmak için 0).")
         if self.min_delay < 1.0 or self.max_delay < self.min_delay:
             raise ValueError("Bekleme süresi en az 1 sn olmalı ve max >= min olmalı.")
 
@@ -909,6 +916,64 @@ LIMIT_WAITS_MIN = (1, 3, 5, 10, 15, 15, 15, 15)
 UNSURE_STREAK = 3          # üst üste bu kadar "silindi görünmedi" de sınır sayılır
 
 
+def parse_rate(text: str) -> tuple[int, float]:
+    """'50/20' -> (50, 20.0): 20 dakikada en fazla 50 silme. '0' ya da 'kapalı' -> (0, 20.0)."""
+    t = (text or "").strip().lower()
+    if t in ("0", "off", "kapalı", "kapali", "yok"):
+        return 0, 20.0
+    m = re.fullmatch(r"(\d+)\s*/\s*(\d+(?:[.,]\d+)?)", t)
+    if not m:
+        raise ValueError("Hız sınırı 'silme/dakika' biçiminde olmalı, örn. 50/20 (kapatmak için 0).")
+    return int(m.group(1)), float(m.group(2).replace(",", "."))
+
+
+class _Pacer:
+    """Son `window_min` dakikadaki silmeleri sayar; sınır doluysa ne kadar beklenmeli söyler."""
+
+    def __init__(self, cfg: "Config"):
+        self.max = 0 if cfg.dry_run else cfg.window_max
+        self.sec = cfg.window_min * 60
+        self.times: deque = deque()
+
+    def note(self) -> None:
+        if self.max:
+            self.times.append(time.time())
+
+    def wait_needed(self) -> float:
+        if not self.max:
+            return 0.0
+        now = time.time()
+        while self.times and now - self.times[0] >= self.sec:
+            self.times.popleft()
+        if len(self.times) < self.max:
+            return 0.0
+        return self.times[0] + self.sec - now
+
+    def per_item(self) -> float:
+        """Uzun vadede silme başına düşen en kısa süre (sn); tahmin için."""
+        return self.sec / self.max if self.max else 0.0
+
+
+def _pace(pacer: _Pacer, cfg: "Config", log: LogFn, stop: threading.Event) -> tuple[bool, float]:
+    """Hız sınırı doluysa bekler (her dakika kalan süreyi yazar). (devam_mı, beklenen_sn) döner."""
+    wait = pacer.wait_needed()
+    if wait <= 0:
+        return True, 0.0
+    t0 = time.time()
+    log(f"Hız sınırı: son {cfg.window_min:g} dakikada {cfg.window_max} silme yapıldı. X'in sınırına "
+        f"takılmamak için {_fmt_dur(wait)} bekleniyor.", "info")
+    while not stop.is_set():
+        left = pacer.wait_needed()
+        if left <= 0:
+            break
+        if stop.wait(min(60.0, left)):
+            break
+        left = pacer.wait_needed()
+        if left > 0:
+            log(f"Bekleniyor... kalan {_fmt_dur(left)}.", "info")
+    return not stop.is_set(), time.time() - t0
+
+
 def _wait_limit(minutes: int, log: LogFn, stop: threading.Event) -> bool:
     """Sınır beklemesi: her dakika kalan süreyi yazar (donmadığı belli olsun).
     Durdurulursa False döner."""
@@ -959,8 +1024,11 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
     log(f"İşlenecek: {len(todo)} tweet (daha önce işlenmiş, atlanan: {len(targets) - len(todo)}). "
         f"İlerleme kaydı: {cfg.progress_file}", "info")
     if todo and not cfg.dry_run:
-        hours = len(todo) * (5 + (cfg.min_delay + cfg.max_delay) / 2) / 3600
-        log(f"Tahmini süre: yaklaşık {hours:.1f} saat (X'in koyduğu sınır beklemeleri hariç). "
+        per = max(5 + (cfg.min_delay + cfg.max_delay) / 2, _Pacer(cfg).per_item())
+        hours = len(todo) * per / 3600
+        rate = (f" Hız sınırı: {cfg.window_min:g} dakikada en fazla {cfg.window_max} silme."
+                if cfg.window_max else "")
+        log(f"Tahmini süre: yaklaşık {hours:.1f} saat.{rate} "
             "İstediğin an durdurabilirsin; tekrar başlatınca kaldığı yerden devam eder.", "info")
 
     streak: list = []          # üst üste sayfada bulunamayan ID'ler
@@ -970,6 +1038,7 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
     limits = 0                 # üst üste sınır sayısı (başarılı silmede sıfırlanır)
     unsure = 0                 # üst üste "silindi görünmedi"
     waited = 0.0               # sınır beklemelerinde geçen süre (tahminden düşülür)
+    pacer = _Pacer(cfg)
     profile_url = f"https://x.com/{cfg.username}/with_replies"
 
     def flush_missing():
@@ -993,9 +1062,16 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
             log(f"Üst sınıra ulaşıldı ({cfg.max_delete}).", "info")
             break
         tag = f"[{n}/{len(todo)}]"
+        try:
+            ok, w = _pace(pacer, cfg, log, stop)
+        except (NoSuchWindowException, InvalidSessionIdException):
+            ok, w = False, 0.0
+        waited += w
+        if not ok:
+            break
         if n > 1 and (n - 1) % 10 == 0:
             elapsed = time.time() - started
-            left = max(elapsed - waited, 0) / (n - 1) * (len(todo) - n + 1)
+            left = max(max(elapsed - waited, 0) / (n - 1), pacer.per_item()) * (len(todo) - n + 1)
             log(f"İlerleme: {n - 1}/{len(todo)} bakıldı, geçen {_fmt_dur(elapsed)}, "
                 f"kalan tahmini {_fmt_dur(left)}.", "info")
         try:
@@ -1084,6 +1160,7 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
 
         if outcome == "deleted":
             limits = 0
+            pacer.note()
             result["deleted"] += 1
             _record(cfg.progress_file, [tid], "silindi")
             on_count(result["deleted"])
@@ -1201,6 +1278,7 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
             _run_archive(driver, cfg, targets, known, log, on_count, stop, result, on_progress)
         else:
             stagnant = refreshes = errors = limits = 0
+            pacer = _Pacer(cfg)
             while not stop.is_set():
                 done = result["would_delete"] if cfg.dry_run else result["deleted"]
                 if cfg.max_delete and done >= cfg.max_delete:
@@ -1223,6 +1301,8 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
                         stagnant = 0
                     continue
 
+                if not _pace(pacer, cfg, log, stop)[0]:
+                    break
                 try:
                     outcome = _handle_article(driver, art, cfg, stop, known)
                     errors = 0
@@ -1245,6 +1325,7 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
 
                 if outcome == "deleted":
                     result["deleted"] += 1
+                    pacer.note()
                     stagnant = refreshes = limits = 0
                     on_count(result["deleted"])
                     log(f"Silindi. Toplam: {result['deleted']}", "success")
