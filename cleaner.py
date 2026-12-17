@@ -425,6 +425,13 @@ class Config:
         return "replies" if self.only_replies else ("posts" if self.only_posts else "all")
 
     @property
+    def profile_url(self) -> str:
+        """Yalnızca gönderilerde profilin Gönderiler sekmesi; diğerlerinde Yanıtlar sekmesi
+        (orada hem gönderiler hem yanıtlar görünür)."""
+        tab = "" if self.only_posts else "/with_replies"
+        return f"https://x.com/{self.username}{tab}"
+
+    @property
     def kind_word(self) -> str:
         return {"replies": "yanıt", "posts": "gönderi"}.get(self.kind, "tweet")
 
@@ -1039,7 +1046,7 @@ def _run_archive(driver, cfg: Config, targets: list, known: dict, log: LogFn,
     unsure = 0                 # üst üste "silindi görünmedi"
     waited = 0.0               # sınır beklemelerinde geçen süre (tahminden düşülür)
     pacer = _Pacer(cfg)
-    profile_url = f"https://x.com/{cfg.username}/with_replies"
+    profile_url = cfg.profile_url
 
     def flush_missing():
         nonlocal streak
@@ -1202,7 +1209,7 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
     on_count = on_count or (lambda n: None)
     result = {"deleted": 0, "would_delete": 0, "reason": "", "not_reply": 0, "not_post": 0,
               "unknown": 0, "not_found": 0, "skipped": 0}
-    url = f"https://x.com/{cfg.username}/with_replies"
+    url = cfg.profile_url
     driver = None
     proc = None
     known: dict = {}                     # gönderi_id -> yanıt mı (yalnızca --only-replies)

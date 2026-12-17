@@ -839,3 +839,9 @@ def test_pace_waits_and_logs(monkeypatch):
     ok, waited = cleaner._pace(p, cfg, lambda m, s="info": logs.append(m), Ev())
     assert ok and waited == pytest.approx(180)
     assert "Hız sınırı" in logs[0] and logs[1:] == ["Bekleniyor... kalan 2 dk 0 sn.", "Bekleniyor... kalan 1 dk 0 sn."]
+
+
+def test_profile_url_matches_kind():
+    assert Config(username="ad", only_posts=True).profile_url == "https://x.com/ad"
+    assert Config(username="ad", only_replies=True).profile_url == "https://x.com/ad/with_replies"
+    assert Config(username="ad").profile_url == "https://x.com/ad/with_replies"
