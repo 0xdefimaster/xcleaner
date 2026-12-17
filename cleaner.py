@@ -460,6 +460,22 @@ def _is_logged_in(driver) -> bool:
 _ARTICLE_SEL = '[data-testid="primaryColumn"] article'
 
 
+# Bekleme teşhisi: yalnızca sayılar ve sekmenin görünür olup olmadığı (içerik yok).
+_DIAG_JS = """
+const q = (s) => document.querySelectorAll(s).length;
+return [document.visibilityState, q('[data-testid="primaryColumn"]'), q('article'),
+        q('[data-testid="tweet"]'), q('[data-testid="cellInnerDiv"]'), q('[data-testid="caret"]')];
+"""
+
+
+def _bring_to_front(driver) -> None:
+    """Sekmeyi öne getirir: tarayıcılar arka plandaki sekmelerde sayfayı çizmeyebilir."""
+    try:
+        driver.execute_cdp_cmd("Page.bringToFront", {})
+    except Exception:
+        pass
+
+
 def _count_articles(driver) -> int:
     return len(driver.find_elements(By.CSS_SELECTOR, _ARTICLE_SEL))
 
@@ -481,6 +497,7 @@ def _find_timeline_tab(driver) -> bool:
         try:
             driver.switch_to.window(h)
             if urlparse(driver.current_url).netloc.endswith("x.com") and _count_articles(driver):
+                _bring_to_front(driver)
                 return True
         except WebDriverException:
             continue
@@ -497,7 +514,14 @@ def _describe_tabs(driver) -> str:
         u = urlparse(driver.current_url)
         n_tabs = len(driver.window_handles)
         where = f"{u.netloc}{u.path or '/'}" if u.netloc else f"{u.scheme}:{u.path}"
-        return f"sekme sayısı: {n_tabs}, baktığım sekme: {where}, gördüğüm gönderi: {_count_articles(driver)}"
+        out = f"sekme sayısı: {n_tabs}, baktığım sekme: {where}, gördüğüm gönderi: {_count_articles(driver)}"
+        try:
+            vis, col, art, tw, cell, caret = driver.execute_script(_DIAG_JS)
+            out += (f"; teşhis: sekme {'görünür' if vis == 'visible' else 'arka planda'}, "
+                    f"primaryColumn={col}, article={art}, tweet={tw}, cellInnerDiv={cell}, caret={caret}")
+        except Exception:
+            pass
+        return out
     except Exception as exc:
         return f"sekme bilgisi alınamadı ({type(exc).__name__})"
 
@@ -511,6 +535,7 @@ def _wait_for_timeline(driver, cfg: Config, url: str, log: LogFn,
     last_nav = 0.0
     last_report = time.time()
     user_path = "/" + cfg.username.lower()
+    _bring_to_front(driver)
     while time.time() < deadline and not stop.is_set():
         if not _is_logged_in(driver):
             if not told_login:
@@ -628,6 +653,7 @@ def _fmt_dur(sec: float) -> str:
 def _open_status(driver, cfg: Config, tid: str, stop: threading.Event, timeout: float = 12.0):
     """Tweet sayfasını açar; ID'si tutan gönderiyi döner, bulunamazsa None."""
     driver.get(f"https://x.com/{cfg.username}/status/{tid}")
+    _bring_to_front(driver)
     deadline = time.time() + timeout
     while time.time() < deadline and not stop.is_set():
         art = driver.execute_script(_FIND_STATUS_JS, tid)
