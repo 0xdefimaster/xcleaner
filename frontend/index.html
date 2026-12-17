@@ -75,6 +75,11 @@
         <input type="number" id="maxDel" value="0" min="0">
       </div>
       <div class="field">
+        <label for="authToken">X GİRİŞ EKRANI ÇALIŞMIYORSA: auth_token ÇEREZİ (opsiyonel)</label>
+        <input type="password" id="authToken" autocomplete="off"
+               placeholder="Normal tarayıcı: F12 > Application > Cookies > x.com > auth_token">
+      </div>
+      <div class="field">
         <label for="attach">AÇIK TARAYICIYA BAĞLAN (host:port, opsiyonel)</label>
         <input type="text" id="attach" placeholder="127.0.0.1:9222">
       </div>
@@ -128,6 +133,7 @@
     fd.append('dry_run', dry ? 'true' : 'false');
     fd.append('only_replies', onlyReplies ? 'true' : 'false');
     fd.append('archive', $('archivePath').value.trim());
+    fd.append('auth_token', $('authToken').value.trim());
 
     let resp;
     try { resp = await fetch('/start', { method: 'POST', body: fd }); }

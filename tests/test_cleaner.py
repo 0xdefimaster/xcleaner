@@ -433,3 +433,34 @@ def test_arsiv_say_prints_only_counts(tmp_path, capsys):
     assert "hedef: 3 yanıt" in out and "2018" in out
     for secret in ("normal gönderi", "eski yanıt", "@a", "kullanici", "1000"):
         assert secret not in out                 # metin, kullanıcı adı, ID yazılmaz
+
+
+# --- --cookie-login -------------------------------------------------------
+FAKE_TOKEN = "0123456789abcdef0123456789abcdef01234567"   # MOCK, gerçek bir çerez değil
+
+
+def test_auth_token_validated_and_hidden(tmp_path):
+    cfg = _cfg(tmp_path, auth_token=f'  "{FAKE_TOKEN}" ')
+    cfg.validate()
+    assert cfg.auth_token == FAKE_TOKEN
+    assert FAKE_TOKEN not in repr(cfg)           # günlüğe/ekrana sızmasın
+
+
+@pytest.mark.parametrize("bad", ["auth_token=abc", "kısa", "abc def 0123456789abcdef", "a" * 300])
+def test_auth_token_rejects_garbage(tmp_path, bad):
+    with pytest.raises(ValueError):
+        _cfg(tmp_path, auth_token=bad).validate()
+
+
+def test_set_session_cookie_uses_cdp():
+    calls = []
+
+    class D:
+        def execute_cdp_cmd(self, cmd, params):
+            calls.append((cmd, params))
+
+    cleaner._set_session_cookie(D(), FAKE_TOKEN)
+    (cmd, params), = calls
+    assert cmd == "Network.setCookie"
+    assert params["name"] == "auth_token" and params["value"] == FAKE_TOKEN
+    assert params["domain"] == ".x.com" and params["secure"] and params["httpOnly"]

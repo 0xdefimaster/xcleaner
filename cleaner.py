@@ -18,7 +18,7 @@ import sys
 import threading
 from urllib.parse import urlparse
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -54,6 +54,7 @@ LogFn = Callable[[str, str], None]  # (mesaj, "info" | "success" | "error")
 CountFn = Callable[[int], None]
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+AUTH_TOKEN_RE = re.compile(r"^[A-Za-z0-9]{20,200}$")
 ATTACH_RE = re.compile(r"^[A-Za-z0-9.\-]+:\d{2,5}$")
 
 # Menüdeki "sil" seçeneğini dil bağımsız yakalamak için. X yalnızca kendi
@@ -318,6 +319,9 @@ class Config:
     only_replies: bool = False      # True: yalnızca yanıtları sil, normal gönderilere dokunma
     archive: str = ""               # X arşivi (tweets.js ya da klasör): listeyi arşivden al
     progress_file: str = ""         # arşiv modunda işlenenlerin kaydı (boşsa arşivin yanında)
+    # Giriş ekranı çalışmazsa: normal tarayıcıdaki X oturum çerezi. Yalnızca bellekte
+    # tutulur; günlüğe, ekrana ya da dosyaya yazılmaz (repr=False).
+    auth_token: str = field(default="", repr=False)
     max_delete: int = 0             # 0 = sınırsız
     min_delay: float = 2.5          # iki silme arası bekleme (sn)
     max_delay: float = 4.5
@@ -346,6 +350,10 @@ class Config:
             if not find_archive_files(self.archive):
                 raise ValueError("Arşivde tweets.js bulunamadı. Dosyanın kendisini ya da açılmış arşiv klasörünü ver.")
             self.progress_file = self.progress_file or default_progress_path(self.archive)
+        self.auth_token = self.auth_token.strip().strip('"')
+        if self.auth_token and not AUTH_TOKEN_RE.match(self.auth_token):
+            raise ValueError("auth_token geçersiz görünüyor: yalnızca harf ve rakamlardan oluşan değeri "
+                             "(Value sütunu) kopyala, başına/sonuna bir şey ekleme.")
         if self.max_delete < 0:
             raise ValueError("max_delete negatif olamaz.")
         if self.min_delay < 1.0 or self.max_delay < self.min_delay:
@@ -552,6 +560,16 @@ def _handle_article(driver, art, cfg: Config, stop: threading.Event,
     return "deleted"
 
 
+def _set_session_cookie(driver, token: str) -> None:
+    """Normal tarayıcıdan kopyalanan X oturum çerezini bu tarayıcı profiline ekler.
+    Profil kalıcı olduğu için sonraki çalıştırmalarda tekrar gerekmez."""
+    driver.execute_cdp_cmd("Network.setCookie", {
+        "name": "auth_token", "value": token, "domain": ".x.com", "path": "/",
+        "secure": True, "httpOnly": True, "sameSite": "None",
+        "expires": int(time.time()) + 180 * 24 * 3600,
+    })
+
+
 def _open_status(driver, cfg: Config, tid: str, stop: threading.Event, timeout: float = 12.0):
     """Tweet sayfasını açar; ID'si tutan gönderiyi döner, bulunamazsa None."""
     driver.get(f"https://x.com/{cfg.username}/status/{tid}")
@@ -728,11 +746,22 @@ def run(cfg: Config, log: LogFn, on_count: Optional[CountFn] = None,
                 result["reason"] = "hook_failed"
                 log(f"Yanıt tespiti kurulamadı ({type(exc).__name__}); hiçbir şey silinmedi.", "error")
                 return result
+        if cfg.auth_token:
+            try:
+                _set_session_cookie(driver, cfg.auth_token)
+            except WebDriverException as exc:
+                result["reason"] = "cookie_failed"
+                log(f"Oturum çerezi tarayıcıya eklenemedi ({type(exc).__name__}).", "error")
+                return result
+            log("Oturum çerezi tarayıcıya eklendi; giriş ekranı atlanıyor.", "info")
         driver.get(url)
         if not _wait_for_timeline(driver, cfg, url, log, stop):
             result["reason"] = "stopped" if stop.is_set() else "timeline_not_found"
             if not stop.is_set():
                 log("Zaman çizelgesi bulunamadı (giriş yapılmamış ya da profil boş olabilir).", "error")
+                if cfg.auth_token:
+                    log("Verdiğin auth_token geçersiz ya da süresi dolmuş olabilir: normal tarayıcında "
+                        "X'e girişli olduğundan emin olup değeri yeniden kopyala.", "error")
             return result
         if cfg.only_replies and not cfg.archive and not driver.execute_script(_HOOKED_JS):
             result["reason"] = "hook_failed"
